@@ -1,0 +1,34 @@
+[package]
+name = "cosmol-dock-model"
+description = "COSMol docking, virtual screening and conformation inference with Burn/CUDA"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+include = ["Cargo.toml", "README.md", "src/**/*.rs", "tests/**/*.rs", "examples/**/*.rs"]
+
+[features]
+default = ["packed-weights"]
+validation = []
+cuda-cpp = ["cubecl/cuda-cpp"]
+packed-weights = ["dep:burn-pack", "dep:bytes"]
+embedded-weights = ["packed-weights"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+sha2 = { version = "0.10", default-features = false }
+burn.workspace = true
+burn-cubecl.workspace = true
+cubecl.workspace = true
+cubek = { version = "=0.3.1", default-features = false, features = ["std", "stdlib", "matmul", "matmul-multi-level"] }
+pytorch-reader.workspace = true
+cosmol-dock-utils = { version = "0.1.0", path = "../utils" }
+rayon.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+half = { version = "2", default-features = false }
+burn-pack = { version = "=0.22.1", optional = true }
+bytes = { version = "1", optional = true }

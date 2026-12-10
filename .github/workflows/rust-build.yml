@@ -1,0 +1,83 @@
+name: Build cosmol_rs
+
+on:
+  push:
+    paths:
+      - "cosmol_rs/**"
+      - ".github/workflows/**"
+  pull_request:
+    paths:
+      - "cosmol_rs/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: "2"
+      # Select CUDA API bindings without installing CUDA on the build runner.
+      CUDARC_CUDA_VERSION: "12040"
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git libssl-dev pkg-config
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.95.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "cosmol_rs -> target"
+          cache-directories: |
+            ~/.cache/tracel
+            ~/.local/share/tracel
+
+      - name: Build release binary
+        run: |
+          cargo build --manifest-path cosmol_rs/Cargo.toml \
+            --release --locked -p cosmol_rs --bin cosmol_rs
+
+      - name: Check CLI without a GPU
+        run: |
+          cosmol_rs/target/release/cosmol_rs --version
+          cosmol_rs/target/release/cosmol_rs --help
+          cosmol_rs/target/release/cosmol_rs screen --help
+          cosmol_rs/target/release/cosmol_rs conformer --help
+
+      - name: Package binary
+        run: |
+          mkdir -p dist
+          cp cosmol_rs/target/release/cosmol_rs dist/cosmol_rs
+          cd dist
+          sha256sum cosmol_rs > SHA256SUMS
+          tar -czf cosmol_rs-linux-x86_64.tar.gz cosmol_rs SHA256SUMS
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v7
+        with:
+          name: cosmol_rs-linux-x86_64
+          path: dist/cosmol_rs-linux-x86_64.tar.gz
+          if-no-files-found: error
+          compression-level: 0

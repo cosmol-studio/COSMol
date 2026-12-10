@@ -1,7 +1,7 @@
 """Evaluate raw scripts/virtual_screening.py outputs for DEKOIS2.0 or DUDE-Z.
 
 python scripts/evaluate_virtual_screening.py --vs_dir ./vs_results
-python scripts/evaluate_virtual_screening.py --vs_dir ./vs_results --unbound-support --agg topk_mean --topk 10
+python scripts/evaluate_virtual_screening.py --vs_dir ./vs_results --unbound-support
 
 Compute ligand scores and screening metrics from saved docking poses and
 optional unbound conformers.
@@ -53,8 +53,8 @@ def parse_ranker_scores(x):
 
 def aggregate_scores(
     scores,
-    agg="max",
-    topk=5,
+    agg="topk_mean",
+    topk=15,
 ):
     scores = np.asarray(scores, dtype=float)
 
@@ -283,8 +283,9 @@ def main():
     parser.add_argument("--vs_dir", "--vs-dir", type=Path, required=True)
     parser.add_argument("--target")
     parser.add_argument("--unbound-support", "--unbound_support", action="store_true")
-    parser.add_argument("--agg", choices=["max", "mean", "median", "topk_mean", "topk_median"], default="max")
-    parser.add_argument("--topk", type=int, default=10)
+    parser.add_argument("--agg", choices=["max", "mean", "median", "topk_mean", "topk_median"], default="topk_mean",
+                        help="Pose-score aggregation (default: topk_mean)")
+    parser.add_argument("--topk", type=int, default=15, help="Number of highest-scoring poses to aggregate (default: 15)")
     parser.add_argument("--support-exponent", type=float, default=0.10)
     parser.add_argument("--cluster-threshold", type=float, default=3.0,
                         help="Complete-linkage pose clustering threshold in Å (default: 3)")

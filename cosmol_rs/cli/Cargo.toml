@@ -1,0 +1,36 @@
+[package]
+name = "cosmol_rs"
+description = "COSMol command line docking, virtual screening and conformation generation"
+readme = "../README.md"
+default-run = "cosmol_rs"
+include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["packed-weights"]
+validation = ["cosmol-dock-model/validation"]
+packed-weights = ["cosmol-dock-model/packed-weights"]
+embedded-weights = ["packed-weights", "cosmol-dock-model/embedded-weights"]
+
+[dependencies]
+cosmol-dock-utils = { version = "0.1.0", path = "../utils" }
+cosmol-dock-model = { version = "0.1.0", path = "../model" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+csv = "1"
+rayon.workspace = true
+
+cudarc = { version = "=0.19.10", default-features = false, features = ["driver"] }
+
+
+[dev-dependencies]
+burn.workspace = true
+cosmolkit.workspace = true
+
+[[bin]]
+name = "cosmol-screen"
+path = "src/bin/virtual_screening.rs"
