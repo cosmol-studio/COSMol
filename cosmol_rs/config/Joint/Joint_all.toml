@@ -1,0 +1,17 @@
+[paths]
+checkpoint = "../ckpt/Joint_all_v5.bpk"
+
+[model]
+input_dim = 128
+
+[model.backbone]
+num_layers = 8
+conf_num_layers = 8
+radius_cutoff = 8.0
+normalization = "postDyt"
+
+[model.output.conf]
+name = "Conformation_generation"
+
+[dataset.conf]
+radius_cutoff = 8.0

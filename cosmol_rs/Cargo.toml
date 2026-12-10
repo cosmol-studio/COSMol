@@ -1,0 +1,26 @@
+[workspace]
+members = ["utils", "model", "cli"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.95"
+version = "0.1.0"
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+toml = "1"
+rayon = "1"
+rand = "0.9"
+rand_distr = "0.5"
+nalgebra = "0.35"
+cosmolkit = { version = "=0.6.6-rc.1", default-features = false, features = ["core", "bio"] }
+burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "cuda", "fusion", "autotune", "extension"] }
+burn-cubecl = { version = "=0.22.1", default-features = false }
+cubecl = { version = "=0.11.3", default-features = false, features = ["std", "cuda", "persistence"] }
+pytorch-reader = "=0.22.1"
+
+[patch.crates-io]
+cubecl-cuda = { git = "https://github.com/950288/cubecl.git", rev = "0919d88ba28d5080eb248b54c076400662d51609" }

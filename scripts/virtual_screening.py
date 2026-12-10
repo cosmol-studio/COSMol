@@ -305,7 +305,7 @@ def score_ligand_batch(
             {
                 "mol_id": rec["mol_id"],
                 "smiles": rec["smiles"],
-                "ranker_score": max(scores_list),
+                "ranker_score": float(np.mean(np.sort(scores_list)[-15:])),
                 "ranker_scores": scores_list,
                 "status": "ok",
                 "source_index": rec["source_index"],
@@ -665,7 +665,9 @@ if __name__ == "__main__":
         seed=args.seed, ligand_batch_size=args.ligand_batch_size,
         unbound_num_confs=args.unbound_num_confs, unbound_scale=args.unbound_scale,
         unbound_atom_budget=args.unbound_atom_budget, precision="float16",
+        score_precision="float32", score_allow_tf32=False,
         pocket_center_definition="reference heavy-atom coordinate mean",
+        ranker_aggregation="topk_mean", ranker_topk=15,
     )
     for name, cfg in [("docking", args.docking_cfg), ("ranker", args.score_cfg)]:
         checkpoint = Path(cfg.paths.checkpoint).expanduser()

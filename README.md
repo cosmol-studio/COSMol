@@ -10,11 +10,15 @@ Use Python 3.11 on Linux with an NVIDIA GPU.
 git clone https://github.com/cosmol-studio/COSMol.git
 cd COSMol
 python -m pip install -r requirements.in
-curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.gz" -o ckpt/checkpoints.tar.gz
-tar -xzf ckpt/checkpoints.tar.gz -C ckpt
+mkdir -p ckpt
+curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.1.gz" -o ckpt/checkpoints_v6.1.gz &&
+  printf '%s\n' '63d4fd048eed5f6baf17b12105189a34750e6652a2832ef328442993a2f4b3e6  ckpt/checkpoints_v6.1.gz' | sha256sum -c - &&
+  tar -xzf ckpt/checkpoints_v6.1.gz -C ckpt
 ```
 
 Select your GPUs in [config/dock_config.toml](config/dock_config.toml). The default is GPU 0 with 40 poses per ligand.
+
+Docking uses FP16 by default. Pose ranking uses FP32 with TF32 disabled, independently of the docking precision.
 
 ## Dock one complex
 
@@ -104,14 +108,14 @@ SMILES files contain one molecule per line as `SMILES ligand_id`. For DEKOIS2, c
 
 Keep the reference ligand coordinates in the receptor's coordinate frame. Its heavy-atom centroid defines the docking center.
 
-Run screening, then calculate the final scores.
+Run screening, then calculate the final scores. Ligand scores default to the mean of the fifteen highest pose scores (or all poses if fewer than fifteen are available). Support uses the five highest-ranked poses, a 3 Å clustering threshold, a 15° torsion bandwidth, and exponent α = 0.1.
 
 ```bash
 python scripts/virtual_screening.py -c config/dock_config.toml \
   --data-root ./datasets/DEKOIS2 --out_dir ./vs_results --unbound-support
 
 python scripts/evaluate_virtual_screening.py --vs-dir ./vs_results \
-  --unbound-support --agg topk_mean --topk 10
+  --unbound-support
 ```
 
 `--unbound-support` enables free-conformer support scoring. Omit this option from both commands to use pose-ranker scores alone. For DUDE-Z input, use `--input-format dudez --data-root ./datasets/DUDE-Z` in the screening command. Add `--target <name>` to select one target, and use `--ligand_batch_size` to control the number of ligands processed together.

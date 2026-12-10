@@ -219,7 +219,7 @@ if __name__ == "__main__":
             )
 
     precision = torch.float16 if args.precision == "float16" else torch.float32
-    print(f"Using precision: {precision}")
+    print(f"Docking precision: {precision}; pose ranking: float32 (TF32 disabled)")
 
     if args.device.use_cpu or len(args.device.gpus) == 1 or len(tasks) == 1:
         device = torch.device(

@@ -181,15 +181,15 @@ These commands generate the pose scores and conformations needed to evaluate the
 
 ```bash
 python scripts/evaluate_virtual_screening.py --vs-dir ./reproduce/results/dekois2 \
-  --unbound-support --agg topk_mean --topk 10 \
+  --unbound-support --agg topk_mean --topk 15 \
   --support-exponent 0.10 --bedroc-alpha 80.5
 
 python scripts/evaluate_virtual_screening.py --vs-dir ./reproduce/results/dudez \
-  --unbound-support --agg topk_mean --topk 10 \
+  --unbound-support --agg topk_mean --topk 15 \
   --support-exponent 0.10 --bedroc-alpha 80.5
 ```
 
-The evaluator reports `Ranker`, `Ranker + Q_D`, `Ranker + Q_T`, and `Ranker + Q_C`. The baseline uses the mean of the ten highest pose scores. Support uses the five highest-ranked docking poses, complete-linkage clustering at 3 Å, and a periodic torsion kernel with a 15° bandwidth. Percentile ranks are calculated within each target library.
+The evaluator reports `Ranker`, `Ranker + Q_D`, `Ranker + Q_T`, and `Ranker + Q_C`. The baseline uses the mean of the fifteen highest pose scores. Support uses the five highest-ranked docking poses, complete-linkage clustering at 3 Å, a periodic torsion kernel with a 15° bandwidth, and exponent α = 0.1. These are the evaluator defaults. Percentile ranks are calculated within each target library.
 
 The reported metrics are AUROC, BEDROC with α = 80.5, and EF at 0.5%, 1%, and 5%. Targets require both active and decoy labels. Failed ligands cause evaluation to stop by default.
 
@@ -204,7 +204,7 @@ To evaluate the Ranker baseline alone from an existing screening run, use
 
 ```bash
 python scripts/evaluate_virtual_screening.py --vs-dir ./reproduce/results/dekois2 \
-  --agg topk_mean --topk 10 --bedroc-alpha 80.5 \
+  --agg topk_mean --topk 15 --bedroc-alpha 80.5 \
   --output-dir ./reproduce/results/dekois2/evaluation_ranker
 ```
 

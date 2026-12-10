@@ -146,7 +146,9 @@ def _load_models_once(
         assert pose_ranker_cfg is not None, (
             "score_cfg must be provided when calculate_score is True"
         )
-        score_model = _get_cached_model(pose_ranker_cfg, device)
+        torch.set_float32_matmul_precision("highest")
+        torch.backends.cudnn.allow_tf32 = False
+        score_model = _get_cached_model(pose_ranker_cfg, device).float()
 
 
 def pred_confs(
@@ -318,6 +320,8 @@ def pred_confs(
             ]
             return outputs[0] if input_is_single else outputs
 
+    # Pose ranking is independent of the docking autocast precision.
+    with torch.amp.autocast(device_type=device.type, enabled=False):
         score_batch = []
         chirality_losses = []
         for (ligand_data, protein_data), pred_conf_set in zip(datalist, per_data_pred):
@@ -325,6 +329,7 @@ def pred_confs(
             chirality = getattr(ligand_data, "chirality", None)
 
             for pred_conf in pred_conf_set:
+                pred_conf = pred_conf.float()
                 sample = CPIdata.from_pair(
                     ligand_data,
                     protein_data,
@@ -354,12 +359,14 @@ def pred_confs(
                     )
 
         score_batch = Batch.from_data_list(score_batch)
+        score_batch.pos = score_batch.pos.float()
         score_batch = score_batch.extract_pocket_and_update_graph(
             cutoff=score_model.model.radius_cutoff,
             max_num_neighbors=999,
         )
         with torch.no_grad():
-            scores_flat = F.softplus(score_model(score_batch).view(-1), beta=10)
+            raw_scores = score_model(score_batch).view(-1).float()
+            scores_flat = F.softplus(raw_scores, beta=10)
 
         chirality_losses = torch.stack(chirality_losses)
         scores_flat = torch.where(
