@@ -37,7 +37,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git libssl-dev pkg-config
+            build-essential ca-certificates curl git
 
       - uses: actions/checkout@v7
         with:
