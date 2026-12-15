@@ -16,7 +16,7 @@ rayon = "1"
 rand = "0.9"
 rand_distr = "0.5"
 nalgebra = "0.35"
-cosmolkit = { version = "=0.6.6-rc.1", default-features = false, features = ["core", "bio"] }
+cosmolkit = { version = "=0.6.6-rc.4", default-features = false, features = ["core", "bio"] }
 burn = { version = "=0.22.1", default-features = false, features = ["std", "flex", "cuda", "fusion", "autotune", "extension"] }
 burn-cubecl = { version = "=0.22.1", default-features = false }
 cubecl = { version = "=0.11.3", default-features = false, features = ["std", "cuda", "persistence"] }

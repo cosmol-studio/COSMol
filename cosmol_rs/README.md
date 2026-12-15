@@ -34,13 +34,13 @@ target/release/cosmol_rs --version
 target/release/cosmol_rs --help
 ```
 
-Download and verify checkpoints into `../ckpt/`:
+Download checkpoints to `../ckpt/`.
 
 ```bash
 mkdir -p ../ckpt
-curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.1.gz" -o ../ckpt/checkpoints_v6.1.gz &&
-  printf '%s\n' '63d4fd048eed5f6baf17b12105189a34750e6652a2832ef328442993a2f4b3e6  ../ckpt/checkpoints_v6.1.gz' | sha256sum -c - &&
-  tar -xzf ../ckpt/checkpoints_v6.1.gz -C ../ckpt
+curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz" -o ../ckpt/checkpoints_v6.2.gz &&
+  printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ../ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
+  tar -xzf ../ckpt/checkpoints_v6.2.gz -C ../ckpt
 ```
 
 ## GPU kernel compilation
@@ -90,7 +90,7 @@ CUDA_PATH=/usr/local/cuda target/release/cosmol_rs screen \
   --out_dir output/screening
 ```
 
-`cosmol-screen` provides the same screening interface. Select multiple GPUs with `--gpus 0,1`; select one target with `--target NAME`.
+The source build also produces `cosmol-screen` with the same screening interface. Select multiple GPUs with `--gpus 0,1`; select one target with `--target NAME`.
 
 Supported target layouts:
 
@@ -130,10 +130,10 @@ Hydrogens are added by default. For an input that already has the desired explic
 CUDA_PATH=/usr/local/cuda target/release/cosmol_rs conformer \
   -c config/dock_config.toml --gpu 0 \
   --ligand_description examples/data/6fe5_ligand.sdf \
-  --no-add-hydrogens --out_dir output/conformers
+  --no-add-hydrogens --out_dir output/conformers_6fe5
 ```
 
-SDF, MOL2, SMILES, or `--ligand_csv ligands.csv` are accepted. CSV columns are `ligand_name` (optional) and `ligand_description`. Each molecule is written to its own directory. Poses are aligned to the first conformation using a proper rotation and translation, with no reflection or atom remapping.
+SDF, MOL2, SMILES, or `--ligand_csv ligands.csv` are accepted. CSV columns are `ligand_name` (optional) and `ligand_description`. Single-ligand runs write directly to `--out_dir`. CSV runs create a subdirectory for each ligand. Use a new output directory for each run to avoid overwriting numbered SDF files. Poses are aligned to the first conformation using a proper rotation and translation, with no reflection or atom remapping.
 
 Outputs are numbered SDF files and `run.json`. No docking scores are produced. MOL2 follows its explicit-hydrogen/valence semantics; an incomplete MOL2 file is not assigned guessed hydrogens.
 

@@ -62,7 +62,7 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         std::env::var_os("COSMOL_ASSETS")
             .context("set COSMOL_ASSETS to the checkpoint directory")?,
     );
-    let joint = assets.join("ckpt/Joint_all_v5.bpk");
+    let joint = assets.join("ckpt/Joint_all_v6.2.ckpt");
     let score = assets.join("ckpt/Pose_ranker_v6.ckpt");
     // Enable compilation for the direct Runtime comparisons below.
     cosmol_dock_model::allow_compilation();
@@ -112,18 +112,13 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     let out = std::env::temp_dir().join(format!("cosmol-conformer-test-{}", std::process::id()));
     fs::create_dir_all(out.join("config"))?;
     fs::create_dir_all(out.join("weights/ckpt"))?;
-    for extension in ["bpk", "ckpt"] {
-        fs::copy(
-            assets.join(format!("ckpt/Joint_all_v5.{extension}")),
-            out.join(format!("weights/ckpt/Joint_all_v5.{extension}")),
-        )?;
-    }
+    fs::copy(&joint, out.join("weights/ckpt/Joint_all_v6.2.ckpt"))?;
     // This config points to a directory containing Joint files, with no ranker.
     let config = out.join("config/conformer.toml");
     let joint_config = out.join("config/joint.toml");
     fs::write(
         &joint_config,
-        "[paths]\ncheckpoint='ckpt/Joint_all_v5.bpk'\n[model]\ninput_dim=128\n[model.backbone]\nnum_layers=8\nconf_num_layers=8\nradius_cutoff=8.0\nnormalization='postDyt'\n[model.output.conf]\nname='Conformation_generation'\n[dataset.conf]\nradius_cutoff=8.0\n",
+        "[paths]\ncheckpoint='ckpt/Joint_all_v6.2.ckpt'\n[model]\ninput_dim=128\n[model.backbone]\nnum_layers=8\nconf_num_layers=8\nradius_cutoff=8.0\nnormalization='postDyt'\n[model.output.conf]\nname='Conformation_generation'\n[dataset.conf]\nradius_cutoff=8.0\n",
     )?;
 
     fs::write(
@@ -239,28 +234,31 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
             );
         }
     }
-    let torch = out.join("torch");
-    successful(
-        invoke(&torch)
-            .args([
-                "--ligand_description",
-                "N[C@@H](C)C(=O)O",
-                "--joint-checkpoint",
-                out.join("weights/ckpt/Joint_all_v5.ckpt").to_str().unwrap(),
-            ])
-            .output()?,
-    )?;
-    for i in 0..40 {
-        let a = read_sdf(&single.join(format!("{i}.sdf")))?;
-        let b = read_sdf(&torch.join(format!("{i}.sdf")))?;
-        ensure!(
-            a.coordinates_3d(0)?
-                .iter()
-                .flatten()
-                .zip(b.coordinates_3d(0)?.iter().flatten())
-                .all(|(a, b)| (a - b).abs() < 0.01),
-            "ckpt and Burnpack outputs differ"
-        );
+    let bpk = joint.with_extension("bpk");
+    if bpk.is_file() {
+        let packed = out.join("packed");
+        successful(
+            invoke(&packed)
+                .args([
+                    "--ligand_description",
+                    "N[C@@H](C)C(=O)O",
+                    "--joint-checkpoint",
+                    bpk.to_str().unwrap(),
+                ])
+                .output()?,
+        )?;
+        for i in 0..40 {
+            let a = read_sdf(&single.join(format!("{i}.sdf")))?;
+            let b = read_sdf(&packed.join(format!("{i}.sdf")))?;
+            ensure!(
+                a.coordinates_3d(0)?
+                    .iter()
+                    .flatten()
+                    .zip(b.coordinates_3d(0)?.iter().flatten())
+                    .all(|(a, b)| (a - b).abs() < 0.01),
+                "ckpt and Burnpack outputs differ"
+            );
+        }
     }
     let csv = out.join("ligands.csv");
     let mol2 = out.join("ethanol.mol2");

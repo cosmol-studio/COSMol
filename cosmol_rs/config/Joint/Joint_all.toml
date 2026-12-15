@@ -1,5 +1,5 @@
 [paths]
-checkpoint = "../ckpt/Joint_all_v5.bpk"
+checkpoint = "../ckpt/Joint_all_v6.2.ckpt"
 
 [model]
 input_dim = 128

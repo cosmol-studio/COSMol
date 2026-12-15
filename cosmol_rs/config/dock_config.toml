@@ -1,4 +1,3 @@
-# FP16 Joint Burnpack + original FP32 ranker checkpoint.
 source_root = "."
 num_conformations = 40
 precision = "fp16"

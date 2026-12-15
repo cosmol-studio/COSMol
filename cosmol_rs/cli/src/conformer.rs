@@ -17,7 +17,7 @@ const HELP: &str = "cosmol_rs conformer -c config/dock_config.toml \
 Inputs: --ligand_description SMILES|FILE.sdf|FILE.mol2, or --ligand_csv FILE.csv
 CSV columns: ligand_name (optional), ligand_description (required)
 Options: --num_conformations 40 --steps 50 --flow_temperature 1.0
-  --batch_size 32 --atom_budget 128000 --seed 42 --threads 8 --gpu 1
+  --batch_size 32 --atom_budget 128000 --seed 42 --threads 8 --gpu 0
   --precision fp16|float16|float32 --fusion fused|unfused
   --source-root PATH --joint-checkpoint PATH --no-add-hydrogens
 Hydrogens are added by default. --no-add-hydrogens uses input atoms as supplied,
