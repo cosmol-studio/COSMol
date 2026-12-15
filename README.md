@@ -11,9 +11,9 @@ git clone https://github.com/cosmol-studio/COSMol.git
 cd COSMol
 python -m pip install -r requirements.in
 mkdir -p ckpt
-curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.1.gz" -o ckpt/checkpoints_v6.1.gz &&
-  printf '%s\n' '63d4fd048eed5f6baf17b12105189a34750e6652a2832ef328442993a2f4b3e6  ckpt/checkpoints_v6.1.gz' | sha256sum -c - &&
-  tar -xzf ckpt/checkpoints_v6.1.gz -C ckpt
+curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz" -o ckpt/checkpoints_v6.2.gz &&
+  printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
+  tar -xzf ckpt/checkpoints_v6.2.gz -C ckpt
 ```
 
 Select your GPUs in [config/dock_config.toml](config/dock_config.toml). The default is GPU 0 with 40 poses per ligand.

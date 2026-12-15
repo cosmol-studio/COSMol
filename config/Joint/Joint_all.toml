@@ -7,9 +7,9 @@ use_cpu = false
 gpus = [0]
 
 [paths]
-checkpoint = "./ckpt/Joint_all_v5.ckpt"
+checkpoint = "./ckpt/Joint_all_v6.2.ckpt"
 save_dir = "./logs"
-name = "Joint_all_v5"
+name = "Joint_all_v6.2"
 
 [dataset]
 name = "Joint_all"

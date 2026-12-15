@@ -23,7 +23,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         .parse()?;
     cosmol_dock_model::allow_compilation();
     let models = ModelConfig::docking(
-        assets.join("ckpt/Joint_all_v5.bpk"),
+        assets.join("ckpt/Joint_all_v6.2.ckpt"),
         assets.join("ckpt/Pose_ranker_v6.ckpt"),
     );
     let mut runtime = models.load(gpu)?;
@@ -135,7 +135,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
     ensure!(format!("{changed:#}").contains("run settings, scoring protocol or inputs changed"));
 
     // Joint-only loader and the data crate's atom-preserving export.
-    let runtime = ModelConfig::conformations(assets.join("ckpt/Joint_all_v5.bpk")).load(gpu)?;
+    let runtime = ModelConfig::conformations(assets.join("ckpt/Joint_all_v6.2.ckpt")).load(gpu)?;
     ensure!(runtime.scoring_protocol().is_null());
     let input = chemistry::unbound_description(&assets, "[H]C([H])([H])O[H]", true)?;
     ensure!(input.ligand.graph.elements == [1, 6, 1, 1, 8, 1]);

@@ -131,7 +131,7 @@ def bedroc(labels, scores, alpha=20.0):
     return float(bedroc_value)
 
 def fuse(rows, exponent):
-    r = np.asarray([x['ranker_top10_mean'] for x in rows], dtype=float)
+    r = np.asarray([x['ranker_score'] for x in rows], dtype=float)
     qt = rankdata(-np.asarray([x['torsion_surprisal'] for x in rows]), method='average') / len(rows)
     qt[np.asarray([x['num_rotatable_bonds'] for x in rows]) == 0] = 0.5
     qd = rankdata([x['basin_fraction'] for x in rows], method='average') / len(rows)
@@ -250,7 +250,7 @@ def evaluate_target(directory, args):
                 directory / row["conformer_file"], row["mol_id"], row["smiles"], scores,
                 cluster_threshold=args.cluster_threshold, bandwidth=args.bandwidth,
             )
-            rows.append(dict(ranker_top10_mean=float(r), **features))
+            rows.append(dict(ranker_score=float(r), **features))
         # All percentile calculations use this target's evaluated ligand library.
         combined, qt, qd = fuse(rows, args.support_exponent)
         qc = 2 * qt * qd / np.maximum(qt + qd, 1e-12)

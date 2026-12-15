@@ -882,7 +882,7 @@ mod tests {
         execution_change["pose_batch_policy"] = json!("fixed");
         assert!(metadata_matches(&disk, &execution_change)?);
         let mut pocket_change = value.clone();
-        pocket_change["pocket"] = json!({"precision":{"predict":"fp32-strict","score":"fp32-strict"},"checkpoint":"Joint_all_v5.ckpt","sha256":"unused-for-reference-pocket"});
+        pocket_change["pocket"] = json!({"precision":{"predict":"fp32-strict","score":"fp32-strict"},"checkpoint":"Joint_all_v6.2.ckpt","sha256":"unused-for-reference-pocket"});
         assert!(metadata_matches(&disk, &pocket_change)?);
 
         let changed = json!({"number":0.0000035f64,"options":{"steps":51}});

@@ -14,8 +14,7 @@ wandb==0.30.0
 requests[socks]
 matplotlib
 rdkit==2026.3.1
-cosmolkit==0.6.2
-cosmol-viewer==0.6.2
+cosmolkit==0.6.6rc4
 scikit-learn==1.7.1
 seaborn
 polars
