@@ -28,7 +28,7 @@ cubecl.workspace = true
 llvm-sys = "=231.0.2"
 cubek = { version = "=0.3.1", default-features = false, features = ["std", "stdlib", "matmul", "matmul-multi-level"] }
 pytorch-reader.workspace = true
-cosmol-dock-utils = { version = "0.1.0", path = "../utils" }
+cosmol-dock-utils = { version = "0.1.0-rc.1", path = "../utils" }
 rayon.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
