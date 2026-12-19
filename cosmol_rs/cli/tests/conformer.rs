@@ -133,6 +133,10 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     let gpu = gpu.to_string();
     let invoke = |directory: &Path| {
         let mut cmd = command();
+        cmd.env(
+            "CUBECL_ENVIRONMENT",
+            format!("joint-only-{}", std::process::id()),
+        );
         cmd.args([
             "-c",
             config.to_str().unwrap(),
@@ -143,11 +147,15 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         ]);
         cmd
     };
-    successful(
-        invoke(&single)
-            .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
-            .output()?,
-    )?;
+    let first = invoke(&single)
+        .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
+        .output()?;
+    let first_log = String::from_utf8_lossy(&first.stderr);
+    ensure!(
+        first_log.contains("GPU kernel warmup completed"),
+        "{first_log}"
+    );
+    successful(first)?;
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(single.join("run.json"))?)?;
     ensure!(manifest["compilation_allowed"] == true);
     ensure!(
@@ -179,6 +187,10 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     ensure!(
         !String::from_utf8_lossy(&cached_output.stderr).contains("COMPILATION_STARTED"),
         "repeated input compiled new kernels"
+    );
+    ensure!(
+        !String::from_utf8_lossy(&cached_output.stderr).contains("Preparing GPU kernels"),
+        "warmup ran twice for the same configuration"
     );
     successful(cached_output)?;
     for i in 0..40 {

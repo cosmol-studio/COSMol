@@ -2,7 +2,6 @@
 name = "cosmol_rs"
 description = "COSMol command line docking, virtual screening and conformation generation"
 readme = "../README.md"
-default-run = "cosmol_rs"
 include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
 version.workspace = true
 edition.workspace = true
@@ -24,13 +23,11 @@ toml.workspace = true
 csv = "1"
 rayon.workspace = true
 
+buildid = "1.1"
+cubecl-environment = { version = "=0.11.4", default-features = false }
 cudarc = { version = "=0.19.10", default-features = false, features = ["driver"] }
 
 
 [dev-dependencies]
 burn.workspace = true
 cosmolkit.workspace = true
-
-[[bin]]
-name = "cosmol-screen"
-path = "src/bin/virtual_screening.rs"
