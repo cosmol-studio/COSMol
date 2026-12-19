@@ -7,6 +7,13 @@ binary=${2:?expected path to cosmol_rs}
 dist=${3:?expected output directory}
 runner=("${@:4}")
 src=$(cd "$(dirname "$0")" && pwd)
+version=$(awk '/^\[workspace.package\]$/ {pkg=1; next} /^\[/ {pkg=0}
+  pkg && /^version = "/ {gsub(/"/, "", $3); print $3}' "$src/Cargo.toml")
+expected="cosmol $version"
+if [[ -z "$version" || "$("${runner[@]}" "$binary" -V)" != "$expected" ]]; then
+  echo "Expected $expected from $binary -V" >&2
+  exit 1
+fi
 case "$arch" in
   x86_64) machine='Advanced Micro Devices X86-64' ;;
   aarch64) machine='AArch64' ;;
@@ -34,7 +41,7 @@ sed 's@examples/data/@examples/@g' "$src/config/batch_example.csv" > "$pkg/examp
   find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 )
 
-name="cosmol-linux-$arch.tar.gz"
+name="cosmol-v$version-linux-$arch.tar.gz"
 tar --format=gnu --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
   --mode='u+rwX,go+rX,go-w' -C "$tmp" -cf - cosmol | gzip -n > "$tmp/$name"
 
@@ -48,7 +55,7 @@ mkdir "$tmp/test"
   test -d ckpt
   test -z "$(ls -A ckpt)"
   sha256sum -c SHA256SUMS
-  "${runner[@]}" ./cosmol --version
+  "${runner[@]}" ./cosmol --version | grep -Fx "$expected"
   for cmd in dock screen conformer; do
     "${runner[@]}" ./cosmol "$cmd" --help
   done

@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let mut args = std::env::args().skip(1).peekable();
     if args.peek().is_some_and(|s| s == "--version" || s == "-V") {
-        println!("cosmol_rs {}", env!("CARGO_PKG_VERSION"));
+        println!("cosmol {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if args.peek().is_some_and(|s| s == "screen") {
@@ -66,9 +66,9 @@ fn main() -> Result<()> {
         match key.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "cosmol_rs [dock|screen|conformer|prepare] -c config/dock_config.toml\nDocking: --protein_path PROTEIN.pdb --ligand_description FILE.sdf|FILE.mol2|SMILES --out_dir OUTPUT\nOptions: --gpu 0 --num_conformations 40 --steps 50 --seed 42 --threads 8\n  --precision fp16|float16|float32 --score-precision fp16|fp32|fp32-strict\n  --fusion fused|unfused --source-root DATA\n  --joint-checkpoint PATH --score-checkpoint PATH\n  --use_pocket --pocket_description REFERENCE.sdf --use_ligand_center_as_pocket\n  --protein_ligand_csv TASKS.csv --prepared INPUT.csm\nprepare: --output OUTPUT.csm\nGPU kernels compile automatically when needed and are cached.\nRun screen --help or conformer --help for their options."
+                    "cosmol [dock|screen|conformer|prepare] -c config/dock_config.toml\nDocking: --protein_path PROTEIN.pdb --ligand_description FILE.sdf|FILE.mol2|SMILES --out_dir OUTPUT\nOptions: --gpu 0 --num_conformations 40 --steps 50 --seed 42 --threads 8\n  --precision fp16|float16|float32 --score-precision fp16|fp32|fp32-strict\n  --fusion fused|unfused --source-root DATA\n  --joint-checkpoint PATH --score-checkpoint PATH\n  --use_pocket --pocket_description REFERENCE.sdf --use_ligand_center_as_pocket\n  --protein_ligand_csv TASKS.csv --prepared INPUT.csm\nprepare: --output OUTPUT.csm\nGPU kernels compile automatically when needed and are cached.\nRun screen --help or conformer --help for their options."
                 );
-                println!("conformer: standalone free conformers; run cosmol_rs conformer --help");
+                println!("conformer: standalone free conformers; run cosmol conformer --help");
                 return Ok(());
             }
             "--use_pocket" => given = true,

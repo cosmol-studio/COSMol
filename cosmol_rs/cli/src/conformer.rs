@@ -12,7 +12,7 @@ use std::{
     time::Instant,
 };
 
-const HELP: &str = "cosmol_rs conformer -c config/dock_config.toml \
+const HELP: &str = "cosmol conformer -c config/dock_config.toml \
   --ligand_description 'CCO' --out_dir output/conformers
 Inputs: --ligand_description SMILES|FILE.sdf|FILE.mol2, or --ligand_csv FILE.csv
 CSV columns: ligand_name (optional), ligand_description (required)

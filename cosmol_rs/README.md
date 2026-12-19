@@ -6,26 +6,28 @@ Use COSMol to dock ligands, generate free conformers and screen molecular librar
 
 Choose a package using `uname -m`. Both builds target glibc 2.35 or newer and require a compatible libstdc++ (GLIBCXX_3.4.30).
 
+<!-- linux-release:start -->
 | Architecture | Download | Validation |
 |---|---|---|
-| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
-| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
+| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0/cosmol-v0.1.0-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
+| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0/cosmol-v0.1.0-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
 
 Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nvvm/libdevice/libdevice.10.bc`. If COSMol cannot locate the toolkit, set `CUDA_PATH` to its installation directory.
 
 ### Download the executable
 
-On x86-64, run the following commands in a fresh directory. On ARM64, replace `x86_64` with `aarch64` in the URL.
+Run these commands in a fresh directory. `uname -m` selects the package for your CPU.
 
 ```bash
-curl -fL https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-x86_64.tar.gz \
-  -o cosmol.tar.gz
-
-tar -xzf cosmol.tar.gz
-cd cosmol
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0/cosmol-v0.1.0-linux-$(uname -m).tar.gz \
+  -o cosmol.tar.gz &&
+tar -xzf cosmol.tar.gz &&
+cd cosmol &&
+./cosmol -V | grep -Fx "cosmol 0.1.0"
 ```
 
-To verify the archive before extracting it, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in the release [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/latest/download/SHA256SUMS).
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0/SHA256SUMS).
+<!-- linux-release:end -->
 
 ### Download the model weights
 
