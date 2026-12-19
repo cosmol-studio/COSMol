@@ -3,10 +3,10 @@ name: Build COSMol Linux packages
 on:
   workflow_dispatch:
     inputs:
-      draft_tag:
-        description: "Optional release tag (e.g. v0.1.0). Leave blank to build artifacts only."
-        required: false
-        type: string
+      create_draft:
+        description: "Create a release draft for the version in cosmol_rs/Cargo.toml"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,7 +16,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify workspace, lockfile and installation instructions
+        id: version
+        run: |
+          python3 -m unittest discover -s dev/tools -p 'test_bump_rust_version.py'
+          version=$(python3 dev/tools/bump_rust_version.py --check)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
     name: Linux ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -87,22 +103,22 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: cosmol-linux-${{ matrix.arch }}
+          name: cosmol-${{ needs.version.outputs.tag }}-linux-${{ matrix.arch }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
 
   release:
     name: Create draft release
-    needs: build
-    if: inputs.draft_tag != ''
+    needs: [version, build]
+    if: inputs.create_draft
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: cosmol-linux-*
+          pattern: cosmol-${{ needs.version.outputs.tag }}-linux-*
           merge-multiple: true
           path: dist
 
@@ -111,14 +127,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ inputs.draft_tag }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
-          packages=(cosmol-linux-x86_64.tar.gz cosmol-linux-aarch64.tar.gz)
+          packages=("cosmol-$TAG-linux-x86_64.tar.gz" "cosmol-$TAG-linux-aarch64.tar.gz")
           for package in "${packages[@]}"; do
-            sha256sum -c "$package.sha256"
+            sha256sum "$package" | cmp - "$package.sha256"
           done
           sha256sum "${packages[@]}" > SHA256SUMS
+          # GitHub ignores --target for an existing tag. Check its peeled commit first.
+          existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [[ -n "$existing" ]]; then
+            commit=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq '.sha')
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $TAG points to $commit, not the build commit $GITHUB_SHA"
+              exit 1
+            fi
+          fi
+          flags=(--draft)
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
           gh release create "$TAG" "${packages[@]}" SHA256SUMS \
-            --target "$GITHUB_SHA" --title "COSMol $TAG" --generate-notes --draft
+            --target "$GITHUB_SHA" --title "COSMol $TAG" --generate-notes "${flags[@]}"
