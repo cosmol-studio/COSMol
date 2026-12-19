@@ -1,35 +1,42 @@
-name: Build cosmol_rs
+name: Build COSMol Linux packages
 
 on:
-  push:
-    paths:
-      - "cosmol_rs/**"
-      - ".github/workflows/**"
-  pull_request:
-    paths:
-      - "cosmol_rs/**"
-      - ".github/workflows/**"
   workflow_dispatch:
+    inputs:
+      draft_tag:
+        description: "Optional release tag (e.g. v0.1.0). Leave blank to build artifacts only."
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     container: ubuntu:22.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
+      ARCH: ${{ matrix.arch }}
       CARGO_TERM_COLOR: always
       CARGO_BUILD_JOBS: "2"
-      # Select CUDA API bindings without installing CUDA on the build runner.
+      CARGO_PROFILE_RELEASE_STRIP: symbols
       CUDARC_CUDA_VERSION: "12040"
 
     steps:
@@ -38,6 +45,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates curl git
+          test "$(uname -m)" = "$ARCH"
 
       - uses: actions/checkout@v7
         with:
@@ -49,35 +57,68 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          key: linux-${{ matrix.arch }}
           workspaces: "cosmol_rs -> target"
           cache-directories: |
             ~/.cache/tracel
             ~/.local/share/tracel
 
-      - name: Build release binary
+      - name: Build release executable
+        working-directory: cosmol_rs
         run: |
-          cargo build --manifest-path cosmol_rs/Cargo.toml \
-            --release --locked -p cosmol_rs --bin cosmol_rs
+          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/src --remap-path-prefix=$HOME=/builder"
+          export CFLAGS="-ffile-prefix-map=$GITHUB_WORKSPACE=/src -ffile-prefix-map=$HOME=/builder"
+          export CXXFLAGS="$CFLAGS"
+          # Use Rust's LLD for the final link on ARM64 to resolve static LLVM symbols.
+          if [[ "$ARCH" == aarch64 ]]; then
+            host=$(rustc -vV | sed -n 's/^host: //p')
+            linker="$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld"
+            mkdir -p "$RUNNER_TEMP/cosmol-linker"
+            ln -sf "$linker" "$RUNNER_TEMP/cosmol-linker/ld.lld"
+            cargo rustc --release --locked -p cosmol_rs --bin cosmol_rs -- \
+              -C "link-arg=-B$RUNNER_TEMP/cosmol-linker/" -C link-arg=-fuse-ld=lld
+          else
+            cargo build --release --locked -p cosmol_rs --bin cosmol_rs
+          fi
 
-      - name: Check CLI without a GPU
+      - name: Package and test extracted files without a GPU
         run: |
-          cosmol_rs/target/release/cosmol_rs --version
-          cosmol_rs/target/release/cosmol_rs --help
-          cosmol_rs/target/release/cosmol_rs screen --help
-          cosmol_rs/target/release/cosmol_rs conformer --help
+          bash cosmol_rs/package-linux.sh "$ARCH" cosmol_rs/target/release/cosmol_rs dist
 
-      - name: Package binary
-        run: |
-          mkdir -p dist
-          cp cosmol_rs/target/release/cosmol_rs dist/cosmol_rs
-          cd dist
-          sha256sum cosmol_rs > SHA256SUMS
-          tar -czf cosmol_rs-linux-x86_64.tar.gz cosmol_rs SHA256SUMS
-
-      - name: Upload binary
-        uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7
         with:
-          name: cosmol_rs-linux-x86_64
-          path: dist/cosmol_rs-linux-x86_64.tar.gz
+          name: cosmol-linux-${{ matrix.arch }}
+          path: dist/
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Create draft release
+    needs: build
+    if: inputs.draft_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cosmol-linux-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify packages and attach them to a draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.draft_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          packages=(cosmol-linux-x86_64.tar.gz cosmol-linux-aarch64.tar.gz)
+          for package in "${packages[@]}"; do
+            sha256sum -c "$package.sha256"
+          done
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release create "$TAG" "${packages[@]}" SHA256SUMS \
+            --target "$GITHUB_SHA" --title "COSMol $TAG" --generate-notes --draft

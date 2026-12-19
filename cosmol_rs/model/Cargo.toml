@@ -23,6 +23,9 @@ sha2 = { version = "0.10", default-features = false }
 burn.workspace = true
 burn-cubecl.workspace = true
 cubecl.workspace = true
+# CubeCL 0.11.4 disables target initialization, but pliron-llvm 0.19 still
+# imports the declarations hidden by llvm-sys 231.0.6 under that feature.
+llvm-sys = "=231.0.2"
 cubek = { version = "=0.3.1", default-features = false, features = ["std", "stdlib", "matmul", "matmul-multi-level"] }
 pytorch-reader.workspace = true
 cosmol-dock-utils = { version = "0.1.0", path = "../utils" }

@@ -348,6 +348,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
 }
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(config) = parse(args)? {
+        if config.allow_compile {
+            cosmol_dock_model::allow_compilation();
+            for &gpu in &config.gpus {
+                crate::warmup::once(&config.models, gpu);
+            }
+        }
         cosmol_dock_model::screening::run(config)?;
     }
     Ok(())

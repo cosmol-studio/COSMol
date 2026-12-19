@@ -398,7 +398,7 @@ fn load_models(
         })
         .unwrap_or("fp32-strict")
         .parse()?;
-    let runtime = ModelConfig {
+    let models = ModelConfig {
         joint: joint.clone(),
         ranker: Some(score.clone()),
         precision: if pure {
@@ -412,8 +412,9 @@ fn load_models(
         target_encoding: cosmol_dock_model::scoring::TargetEncoding::from_config(&sc)?,
         pocket_precision,
         pocket_checkpoint: Some(pocket_checkpoint.clone()),
-    }
-    .load(gpu)?;
+    };
+    cosmol_rs::warmup::once(&models, gpu);
+    let runtime = models.load(gpu)?;
     let load_seconds = load.elapsed().as_secs_f64();
     Ok(LoadedModel {
         pocket_checkpoint,

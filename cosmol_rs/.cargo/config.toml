@@ -1,0 +1,3 @@
+[env]
+# Match the release build even when PATH contains an older nvcc.
+CUDARC_CUDA_VERSION = "12040"

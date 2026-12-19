@@ -1,147 +1,154 @@
 # COSMol
 
-Rust research software for molecular docking, virtual screening, and molecular conformation generation. Chemical preparation runs on the CPU; neural inference uses Burn and CUDA. Python, RDKit, and LibTorch are not required at runtime.
+Use COSMol to dock ligands, generate free conformers and screen molecular libraries. The Linux packages run without Python, PyTorch or a Rust toolchain.
 
-## Components
+## Install on Linux
 
-| Crate | Purpose |
-|---|---|
-| [`cosmol-dock-utils`](utils/README.md) | Molecular parsing, graph preparation, shared data types, serialization, and SDF/CSV/NPZ export. CPU only. |
-| [`cosmol-dock-model`](model/README.md) | Model loading, docking, screening, and conformation inference. |
-| `cosmol_rs` | Command-line interface to the two libraries. |
+Choose a package using `uname -m`. Both builds target glibc 2.35 or newer and require a compatible libstdc++ (GLIBCXX_3.4.30).
 
-## Requirements
+| Architecture | Download | Validation |
+|---|---|---|
+| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
+| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
 
-- Rust 1.95 or newer and a C/C++ build toolchain.
-- Linux x86-64 for the documented CUDA configuration.
-- An NVIDIA GPU and a compatible driver for inference. Building the executable does not require a GPU.
-- Compatible Joint and PoseRanker checkpoints. Model weights are not included in this source distribution.
-- CUDA `libdevice.10.bc` when compiling GPU kernels. Set `CUDA_PATH` to the CUDA Toolkit directory containing `nvvm/libdevice/libdevice.10.bc`.
+Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nvvm/libdevice/libdevice.10.bc`. If COSMol cannot locate the toolkit, set `CUDA_PATH` to its installation directory.
 
-LLVM build dependencies are supplied through the CubeCL dependency chain. The CUDA backend uses a [pinned CubeCL fork](docs/cubecl-cuda.md), distributed under the upstream [MIT](https://github.com/950288/cubecl/blob/0919d88ba28d5080eb248b54c076400662d51609/LICENSE-MIT) and [Apache-2.0](https://github.com/950288/cubecl/blob/0919d88ba28d5080eb248b54c076400662d51609/LICENSE-APACHE) licenses.
+### Download the executable
 
-## Build
-
-GitHub Actions builds a Linux x86-64 binary with Rust 1.95.0 in Ubuntu 22.04. Download `cosmol_rs-linux-x86_64` from the workflow's artifacts, then extract its tarball into `cosmol_rs/target/release/`. Run `sha256sum -c SHA256SUMS` from that directory to verify the binary. The commands below use this location. Model weights are downloaded separately.
-
-Run commands from this directory:
+On x86-64, run the following commands in a fresh directory. On ARM64, replace `x86_64` with `aarch64` in the URL.
 
 ```bash
-CUDARC_CUDA_VERSION=12040 cargo build --release --locked \
-  -p cosmol_rs --bin cosmol_rs --bin cosmol-screen
+curl -fL https://github.com/cosmol-studio/COSMol/releases/latest/download/cosmol-linux-x86_64.tar.gz \
+  -o cosmol.tar.gz
 
-target/release/cosmol_rs --version
-target/release/cosmol_rs --help
+tar -xzf cosmol.tar.gz
+cd cosmol
 ```
 
-Download checkpoints to `../ckpt/`.
+To verify the archive before extracting it, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in the release [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/latest/download/SHA256SUMS).
+
+### Download the model weights
+
+Run this and the remaining commands from the extracted `cosmol/` directory. The package includes an empty `ckpt/` directory.
 
 ```bash
-mkdir -p ../ckpt
-curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz" -o ../ckpt/checkpoints_v6.2.gz &&
-  printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ../ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
-  tar -xzf ../ckpt/checkpoints_v6.2.gz -C ../ckpt
+curl -fL https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz \
+  -o ckpt/checkpoints_v6.2.gz
+
+printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
+  tar -xzf ckpt/checkpoints_v6.2.gz -C ckpt
 ```
 
-## GPU kernel compilation
-
-GPU kernels compile automatically when needed and are cached for subsequent runs. The first run or a new workload may take longer while missing kernels compile. Cache compatibility depends on the executable, GPU architecture, compiler, and CUDA driver.
-
-Compiler entry is printed directly to standard error, without enabling debug logging:
-
-```text
-COMPILATION_STARTED stage=cubecl target=... kernel=...
-COMPILATION_STARTED stage=cuda-driver target=... kernel=...
-```
-
-`cubecl` identifies PTX generation; `cuda-driver` identifies PTX-to-CUBIN compilation. A cache hit does not emit these messages. If only the CUBIN is missing, only the driver stage needs to compile.
-
-## Docking
-
-The default configuration predicts a binding pocket, generates 40 poses over 50 steps, and scores them with PoseRanker V6. Joint inference uses FP16; scoring uses strict FP32 without TF32 matrix multiplication.
+## Dock a ligand
 
 ```bash
-CUDA_PATH=/usr/local/cuda target/release/cosmol_rs dock \
-  -c config/dock_config.toml --gpu 0 \
-  --complex_name 6fe5 \
-  --protein_path examples/data/6fe5_protein.pdb \
-  --ligand_description examples/data/6fe5_ligand.sdf \
-  --out_dir output/docking
+./cosmol dock \
+  --protein_path examples/6fe5_protein.pdb \
+  --ligand_description examples/6fe5_ligand.sdf \
+  --out_dir output
 ```
 
-Ligands can be SDF, MOL2, or SMILES. To specify a reference pocket, add:
+COSMol predicts the binding site, generates 40 poses over 50 steps and ranks the poses. Open `output/complex_0/` for the ranked SDF files and `scores.csv`. The file `output/run.json` records the settings and timings.
+
+The first GPU run compiles and caches kernels. This can take several minutes. Later runs reuse compatible kernels. Use `--gpu 1` to change the default device from GPU 0, or edit `config/dock_config.toml`. Docking and pocket prediction default to FP16. Pose ranking uses strict FP32 with TF32 disabled.
+
+### Supply a binding site
+
+Ligands can be SDF files, MOL2 files or SMILES strings. To specify a pocket using a reference ligand, supply its coordinates in the receptor's coordinate frame. COSMol uses the centroid of its heavy atoms.
 
 ```bash
---use_pocket --pocket_description examples/data/6fe5_ligand.sdf
+./cosmol dock \
+  --protein_path examples/6fe5_protein.pdb \
+  --ligand_description 'N[C@@H](C)C(=O)O' \
+  --use_pocket --pocket_description examples/6fe5_ligand.sdf \
+  --out_dir output/supplied
 ```
 
-`--use_ligand_center_as_pocket` instead uses the input ligand's heavy-atom coordinate mean; this requires a ligand file with coordinates.
+If the input ligand itself contains the reference coordinates, use `--use_ligand_center_as_pocket`.
 
-Each complex has a directory containing ranked SDF files and `scores.csv`. `run.json` records model settings, checkpoint paths, and timings. Batch input uses `--protein_ligand_csv config/batch_example.csv`; `complex_name`, `protein_path`, `ligand_description`, and optional `pocket_description` are CSV columns.
-
-Common options include `--num_conformations`, `--steps`, `--seed`, `--batch_size`, `--pose_batch_size`, `--precision fp16|float16|float32`, and `--fusion fused|unfused`. Run `dock --help` for the complete argument list.
-
-## Virtual screening
+### Dock multiple complexes
 
 ```bash
-CUDA_PATH=/usr/local/cuda target/release/cosmol_rs screen \
-  -c config/dock_config.toml --gpu 0 \
-  --data-root /path/to/dataset --input-format dekois \
-  --out_dir output/screening
+./cosmol dock \
+  --protein_ligand_csv examples/batch_example.csv \
+  --out_dir output/batch
 ```
 
-The source build also produces `cosmol-screen` with the same screening interface. Select multiple GPUs with `--gpus 0,1`; select one target with `--target NAME`.
+Use one row per complex with columns `complex_name`, `protein_path`, `ligand_description` and optional `pocket_description`. Add `--use_pocket` to use the reference files in that column. COSMol writes a separate directory for each complex.
 
-Supported target layouts:
-
-```text
-DEKOIS:
-  TARGET/protein/*_protein.pdb
-  TARGET/protein/*_ligand.mol2
-  TARGET/active_decoys.smi
-
-DUDE-Z:
-  TARGET/rec.crg.pdb
-  TARGET/xtal-lig.pdb
-  TARGET/ligands.smi
-  TARGET/decoys.smi
-```
-
-SMILES records retain their source identifiers and labels. Results include all pose scores and their aggregate: the mean of the best `min(15, number_of_poses)` scores by default. Set `[score] aggregation = "max"` for maximum-score aggregation.
-
-Completed batches are checkpointed. Repeating the same command reuses compatible completed batches; changes to inputs, weights, or scoring settings require a new output directory. Invalid ligand records are reported individually.
-
-`--unbound-support` additionally generates free-conformer ensembles and writes NPZ archives. Its defaults are 20 free conformations and temperature 2.0, independently of standalone conformation generation.
-
-## Standalone conformation generation
+## Generate free conformers
 
 ```bash
-CUDA_PATH=/usr/local/cuda target/release/cosmol_rs conformer \
-  -c config/dock_config.toml --gpu 0 \
+./cosmol conformer \
   --ligand_description 'N[C@@H](C)C(=O)O' \
   --out_dir output/conformers
 ```
 
-Defaults are 40 conformations, 50 steps, temperature 1.0, and seed 42. This workflow loads Joint and its conformation head, without PoseRanker or docking scores. Initial coordinates are sampled from the harmonic prior rather than taken from the input pose.
+The defaults are 40 conformers, 50 steps, `--flow_temperature 1.0` and seed 42. Initial coordinates are sampled from a harmonic prior. Output conformers are aligned to the first conformer by a proper rotation and translation and saved as numbered SDF files.
 
-Hydrogens are added by default. For an input that already has the desired explicit atoms, use `--no-add-hydrogens`: hydrogen removal and addition are both skipped, retaining the input atom count and order. Missing hydrogens are not filled in this mode.
+For a ligand that already contains explicit hydrogens, preserve the supplied atoms and their order with `--no-add-hydrogens`.
 
 ```bash
-CUDA_PATH=/usr/local/cuda target/release/cosmol_rs conformer \
-  -c config/dock_config.toml --gpu 0 \
-  --ligand_description examples/data/6fe5_ligand.sdf \
+./cosmol conformer \
+  --ligand_description examples/6fe5_ligand.sdf \
   --no-add-hydrogens --out_dir output/conformers_6fe5
 ```
 
-SDF, MOL2, SMILES, or `--ligand_csv ligands.csv` are accepted. CSV columns are `ligand_name` (optional) and `ligand_description`. Single-ligand runs write directly to `--out_dir`. CSV runs create a subdirectory for each ligand. Use a new output directory for each run to avoid overwriting numbered SDF files. Poses are aligned to the first conformation using a proper rotation and translation, with no reflection or atom remapping.
+For multiple ligands, use `--ligand_csv ligands.csv` with a required `ligand_description` column and an optional `ligand_name` column. Use a different output directory for each run to avoid overwriting files.
 
-Outputs are numbered SDF files and `run.json`. No docking scores are produced. MOL2 follows its explicit-hydrogen/valence semantics; an incomplete MOL2 file is not assigned guessed hydrogens.
+## Virtual screening
 
-## Tests
+Create a directory for each target under your data root. Choose one layout per run.
 
-```bash
-cargo test --locked -p cosmol-dock-utils
-CUDARC_CUDA_VERSION=12040 cargo test --locked --workspace
+```text
+DEKOIS2/
+└── TARGET/
+    ├── active_decoys.smi
+    └── protein/
+        ├── TARGET_protein.pdb
+        └── TARGET_ligand.mol2
+
+DUDE-Z/
+└── TARGET/
+    ├── rec.crg.pdb
+    ├── xtal-lig.pdb
+    ├── ligands.smi
+    └── decoys.smi
 ```
 
-GPU/checkpoint tests are explicitly ignored by default. To run them, provide `COSMOL_ASSETS` pointing to a directory with `ckpt/` and `input/` subdirectories, including the compatible checkpoints and molecular fixtures. Select a GPU with `COSMOL_TEST_GPU` or the variable documented by each test.
+Use one `SMILES molecule_id` pair per line. The reference ligand defines the pocket and must share the receptor's coordinate frame.
+
+```bash
+./cosmol screen -c config/dock_config.toml \
+  --data-root /path/to/DEKOIS2 --input-format dekois \
+  --out_dir output/screening
+```
+
+For DUDE-Z, use `--data-root /path/to/DUDE-Z --input-format dudez`. Add `--target NAME` to screen one target or `--gpus 0,1` to use two GPUs.
+
+Each target's `scores.csv` contains individual pose scores and the mean of the best 15 scores, or all scores if fewer than 15 poses were generated. To use the maximum score, set `aggregation = "max"` in the `[score]` section of `config/dock_config.toml`.
+
+Add `--unbound-support` to generate and save free conformers in NPZ archives. Screening defaults to 20 free conformers per ligand and a temperature of 2.0. Rerunning the same command resumes compatible batches. Use a fresh output directory after changing the inputs, weights or scoring settings.
+
+## Diagnostics
+
+Check the installed files and test input preparation without a GPU.
+
+```bash
+sha256sum -c SHA256SUMS
+./cosmol prepare --protein_ligand_csv examples/batch_example.csv --output example.csm
+```
+
+For command options, run `./cosmol dock --help`, `./cosmol conformer --help` or `./cosmol screen --help`. A new binary, GPU architecture, driver, precision, fusion mode or input shape can trigger compilation. Check standard error for `COMPILATION_STARTED` when benchmarking.
+
+## Build from source
+
+Developers can build from the repository's `cosmol_rs/` directory with Rust 1.95 or newer and a C/C++ toolchain. Cargo defaults to CUDA 12.4 bindings. Set `CUDARC_CUDA_VERSION` to override this setting.
+
+```bash
+cargo build --release --locked -p cosmol_rs
+target/release/cosmol_rs --version
+cargo test --locked --workspace
+```
+
+The source tree uses `../ckpt/` for weights and `examples/data/` for sample inputs. GPU tests require compatible fixtures and are ignored by default. See the [CUDA backend and cache policy](https://github.com/cosmol-studio/COSMol/blob/main/cosmol_rs/docs/cubecl-cuda.md) for details of the pinned CubeCL fork and its licenses.

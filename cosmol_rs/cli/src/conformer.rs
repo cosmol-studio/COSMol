@@ -24,7 +24,7 @@ Hydrogens are added by default. --no-add-hydrogens uses input atoms as supplied,
 skipping both hydrogen removal and addition.
 Output: 0.sdf, 1.sdf, ... aligned to the first conformer;
   CSV inputs have one subdirectory per ligand. run.json records the run.
-Only the Joint model is loaded. No receptor, PoseRanker or docking scores.
+Conformer generation requires only Joint and produces no docking scores.
 GPU kernels compile automatically when needed and are cached.";
 
 fn options(values: &HashMap<String, String>) -> Result<ConformerOptions> {
@@ -319,6 +319,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             } else {
                 cosmol_dock_model::Precision::Fp32
             };
+            cosmol_rs::warmup::once(&models, gpu);
             runtime = Some(models.load(gpu)?);
             load_seconds = load.elapsed().as_secs_f64();
         }
