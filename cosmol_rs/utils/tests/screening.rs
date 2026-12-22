@@ -136,14 +136,17 @@ fn explicit_hydrogen_conformer_inputs_keep_heavy_mapping() -> anyhow::Result<()>
         let heavy = cosmol_dock_utils::chemistry::ligand_smiles(smiles)?;
         let free = cosmol_dock_utils::chemistry::unbound_smiles(smiles, &heavy)?;
         assert_eq!(free.heavy_indices.len(), heavy.graph.elements.len());
-        assert!(free.ligand.graph.elements.len() >= heavy.graph.elements.len());
+        assert!(free.ligand.nodes().graph.elements.len() >= heavy.graph.elements.len());
         for (i, &j) in free.heavy_indices.iter().enumerate() {
-            assert_eq!(free.ligand.graph.elements[j], heavy.graph.elements[i]);
+            assert_eq!(
+                free.ligand.nodes().graph.elements[j],
+                heavy.graph.elements[i]
+            );
         }
     }
     let heavy = cosmol_dock_utils::chemistry::ligand_smiles("CCO")?;
     let free = cosmol_dock_utils::chemistry::unbound_smiles("CCO", &heavy)?;
-    assert_eq!(free.ligand.graph.elements.len(), 9);
+    assert_eq!(free.ligand.nodes().graph.elements.len(), 9);
     Ok(())
 }
 

@@ -39,7 +39,7 @@ pub struct ScreeningRecord {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedScreeningRecord {
     pub record: ScreeningRecord,
-    pub ligand: Option<std::sync::Arc<crate::Ligand>>,
+    pub ligand: Option<std::sync::Arc<crate::PreparedLigand>>,
     pub unbound: Option<crate::UnboundLigand>,
     pub error: Option<String>,
 }
@@ -59,7 +59,7 @@ pub fn prepare_records(
                 } else {
                     None
                 };
-                Ok((ligand, unbound))
+                Ok((crate::PreparedLigand::new(ligand)?, unbound))
             });
             match result {
                 Ok(Ok((ligand, unbound))) => PreparedScreeningRecord {

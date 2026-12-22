@@ -1,4 +1,5 @@
 import copy
+import json
 import os
 import sys
 from dataclasses import dataclass
@@ -1827,8 +1828,26 @@ def protein_to_graph(
     return protein_data
 
 
-def get_pocket_center(pocket_description):
-    import cosmolkit as ck
+def get_pocket_center(pocket_description, input_dir=None):
+    """Read a receptor-frame [x,y,z] in angstroms or a reference file's heavy-atom centroid."""
+    if isinstance(pocket_description, str):
+        pocket_description = pocket_description.strip()
+        if pocket_description.startswith("["):
+            try:
+                pocket_description = json.loads(pocket_description)
+            except ValueError as exc:
+                raise ValueError("pocket_description must be a numeric [x,y,z] array") from exc
+    if isinstance(pocket_description, (list, tuple)):
+        if len(pocket_description) != 3 or not all(
+            type(x) in (int, float) and abs(x) <= torch.finfo(torch.float32).max
+            for x in pocket_description
+        ):
+            raise ValueError("pocket_description must contain three finite numbers [x,y,z]")
+        return torch.tensor(pocket_description, dtype=torch.float32)
+    if not pocket_description:
+        raise ValueError("Provide a reference file or [x,y,z] in pocket_description")
+    if input_dir:
+        pocket_description = os.path.join(input_dir, pocket_description)
     if pocket_description.endswith(".pdb"):
         _, block = pdb_without_waters(pocket_description)
         mol = ck.BioStructure.from_pdb(block).to_molecule(sanitize=False, remove_hs=False)

@@ -1,5 +1,5 @@
 //! Python-compatible, compressed NumPy archives without Python or ndarray copies.
-use crate::{Ligand, Point, UnboundLigand};
+use crate::{Point, PreparedLigand, UnboundLigand};
 use anyhow::{Result, ensure};
 use std::{
     fs::{self, File},
@@ -72,15 +72,15 @@ fn string(zip: &mut ZipWriter<BufWriter<File>>, name: &str, value: &str) -> Resu
 pub struct Archive<'a> {
     pub mol_id: &'a str,
     pub smiles: &'a str,
-    pub docking: &'a Ligand,
+    pub docking: &'a PreparedLigand,
     pub docking_coords: &'a [Vec<Point>],
     pub scores: &'a [f32],
     pub free: &'a UnboundLigand,
     pub free_coords: &'a [Vec<Point>],
 }
 pub fn write(path: &Path, data: Archive<'_>) -> Result<()> {
-    let n = data.docking.graph.elements.len();
-    let nf = data.free.ligand.graph.elements.len();
+    let n = data.docking.nodes().graph.elements.len();
+    let nf = data.free.ligand.nodes().graph.elements.len();
     ensure!(
         data.docking_coords.len() == data.scores.len()
             && data.docking_coords.iter().all(|x| x.len() == n)
@@ -106,21 +106,27 @@ pub fn write(path: &Path, data: Archive<'_>) -> Result<()> {
     string(&mut zip, "mol_id", data.mol_id)?;
     string(&mut zip, "smiles", data.smiles)?;
     array(&mut zip, "atomic_numbers", "<i8", &[n], |w| {
-        for &x in &data.docking.graph.elements {
+        for &x in &data.docking.nodes().graph.elements {
             w.write_all(&(x as i64).to_le_bytes())?;
         }
         Ok(())
     })?;
-    let bonds = &data.docking.graph.bonds;
-    array(&mut zip, "bond_index", "<i8", &[2, bonds.len()], |w| {
-        for b in bonds {
-            w.write_all(&(b.src as i64).to_le_bytes())?;
-        }
-        for b in bonds {
-            w.write_all(&(b.dst as i64).to_le_bytes())?;
-        }
-        Ok(())
-    })?;
+    let bonds = data.docking.bonds();
+    array(
+        &mut zip,
+        "bond_index",
+        "<i8",
+        &[2, bonds.rows.src.len()],
+        |w| {
+            for b in bonds.edges() {
+                w.write_all(&(b.src as i64).to_le_bytes())?;
+            }
+            for b in bonds.edges() {
+                w.write_all(&(b.dst as i64).to_le_bytes())?;
+            }
+            Ok(())
+        },
+    )?;
     array(
         &mut zip,
         "ranker_scores",
@@ -161,7 +167,7 @@ pub fn write(path: &Path, data: Archive<'_>) -> Result<()> {
         },
     )?;
     array(&mut zip, "free_atomic_numbers", "<i8", &[nf], |w| {
-        for &x in &data.free.ligand.graph.elements {
+        for &x in &data.free.ligand.nodes().graph.elements {
             w.write_all(&(x as i64).to_le_bytes())?;
         }
         Ok(())

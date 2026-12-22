@@ -13,21 +13,6 @@ use cubek::{
     },
     std::InputBinding,
 };
-use std::cell::Cell;
-thread_local! { static STRICT: Cell<bool> = const { Cell::new(false) }; }
-pub(crate) fn enabled() -> bool {
-    STRICT.get()
-}
-pub(crate) fn with<R>(run: impl FnOnce() -> R) -> R {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            STRICT.set(self.0);
-        }
-    }
-    let _reset = Reset(STRICT.replace(true));
-    run()
-}
 #[backend_extension(Cube, Fusion)]
 trait StrictGemm: Backend {
     #[fusion(dtype=a,shape=Shape::new([a[0],b[1]]))]

@@ -11,7 +11,7 @@ use burn::{
     tensor::{DType, Device, Int, Shape, Tensor},
 };
 use burn_cubecl::{Cube, CubeBackend, tensor::CubeTensor};
-use cosmol_dock_utils::{Point, PreparedComplex};
+use cosmol_dock_utils::{Point, PreparedDocking, PreparedLigand, PreparedProtein, UnboundLigand};
 use cubecl::{bytes::Bytes, prelude::*};
 use std::{collections::HashMap, sync::Arc};
 fn raw_int(x: Tensor<1, Int>) -> CubeTensor {
@@ -101,8 +101,8 @@ struct VectorBuffer {
     raw: CubeTensor,
 }
 impl VectorBuffer {
-    fn new(n: usize, device: &Device) -> Self {
-        let tensor = Tensor::<1>::empty([n.max(1) * 3], (device, DType::F16));
+    fn new(n: usize, device: &Device, dtype: DType) -> Self {
+        let tensor = Tensor::<1>::empty([n.max(1) * 3], (device, dtype));
         let raw = raw_float(tensor.clone());
         Self { tensor, raw }
     }
@@ -137,88 +137,120 @@ pub struct StaticGraphData {
     pbsrc: CubeTensor,
     pbkind: CubeTensor,
 }
-impl StaticGraphData {
-    pub fn new(complexes: &[PreparedComplex], gpu: usize) -> Result<Arc<Self>> {
-        Self::new_mode(complexes, gpu, false)
+/// CPU batch in input order. Each distinct protein and ligand is packed once.
+pub struct DockingBatch {
+    samples: Vec<PreparedDocking>,
+    graph: HostGraph,
+}
+
+/// A batch resident on the GPU that claimed it.
+pub struct DeviceBatch {
+    samples: Vec<PreparedDocking>,
+    pub(crate) gpu: usize,
+    graph: Arc<StaticGraphData>,
+}
+impl DockingBatch {
+    pub fn collate(samples: Vec<PreparedDocking>) -> Result<Self> {
+        ensure!(!samples.is_empty(), "empty docking batch");
+        let graph = HostGraph::collate(
+            samples
+                .iter()
+                .map(|c| (c.ligand.as_ref(), Some(c.protein.as_ref()))),
+        )?;
+        Ok(Self { samples, graph })
     }
-    /// Reuse the exact CSR chemistry/radius machinery without receptor nodes.
-    pub fn ligand_only(complexes: &[PreparedComplex], gpu: usize) -> Result<Arc<Self>> {
-        Self::new_mode(complexes, gpu, true)
+    pub fn into_device(self, gpu: usize) -> DeviceBatch {
+        DeviceBatch {
+            samples: self.samples,
+            gpu,
+            graph: self.graph.upload(gpu),
+        }
     }
-    fn new_mode(complexes: &[PreparedComplex], gpu: usize, ligand_only: bool) -> Result<Arc<Self>> {
-        let device = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(gpu));
-        let client = device.client();
+}
+impl DeviceBatch {
+    pub fn samples(&self) -> &[PreparedDocking] {
+        &self.samples
+    }
+    pub fn graph(&self) -> &Arc<StaticGraphData> {
+        &self.graph
+    }
+}
+struct HostGraph {
+    info: Vec<ComplexInfo>,
+    pp: Vec<f32>,
+    pe: Vec<i32>,
+    le: Vec<i32>,
+    lc: Vec<i32>,
+    lb: Vec<i32>,
+    centers: Vec<i32>,
+    pbptr: Vec<i32>,
+    pbsrc: Vec<i32>,
+    pbkind: Vec<i32>,
+}
+impl HostGraph {
+    fn collate<'a>(
+        inputs: impl Iterator<Item = (&'a PreparedLigand, Option<&'a PreparedProtein>)>,
+    ) -> Result<Self> {
         let (mut pp, mut pe, mut le, mut lc, mut lb, mut centers) =
             (vec![], vec![], vec![], vec![], vec![], vec![]);
         let (mut pbptr, mut pbsrc, mut pbkind) = (vec![0i32], vec![], vec![]);
         let mut proteins = HashMap::new();
         let mut ligands = HashMap::new();
         let mut info = vec![];
-        for c in complexes {
-            c.validate()?;
-            let pk = Arc::as_ptr(&c.protein) as usize;
-            let (po, p) = if ligand_only {
-                (0, 0)
-            } else if let Some(&v) = proteins.get(&pk) {
-                v
+        for (ligand, protein) in inputs {
+            let (po, p, protein_edges) = if let Some(protein) = protein {
+                let pk = std::ptr::from_ref(protein);
+                if let Some(&info) = proteins.get(&pk) {
+                    info
+                } else {
+                    let g = &protein.nodes().graph;
+                    let po = pe.len();
+                    let p = g.elements.len();
+                    pp.extend_from_slice(g.positions.as_flattened());
+                    pe.extend_from_slice(&g.elements);
+                    // Row offsets span the batch, but source indices stay protein-local.
+                    let csr = protein.bonds();
+                    let base = i32::try_from(pbsrc.len())?;
+                    ensure!(
+                        csr.rows.src.len() <= (i32::MAX - base) as usize,
+                        "CSR index overflow"
+                    );
+                    pbptr.extend(csr.rows.ptr[1..].iter().map(|&v| v + base));
+                    pbsrc.extend_from_slice(&csr.rows.src);
+                    pbkind.extend_from_slice(&csr.kinds);
+                    let info = (po, p, csr.rows.src.len());
+                    proteins.insert(pk, info);
+                    info
+                }
             } else {
-                let g = &c.protein.graph;
-                let po = pe.len();
-                let p = g.elements.len();
-                pp.extend_from_slice(g.positions.as_flattened());
-                pe.extend_from_slice(&g.elements);
-                let mut rows = vec![vec![]; p];
-                for b in &g.bonds {
-                    rows[b.dst as usize].push((b.src as i32, b.kind));
-                }
-                for row in &mut rows {
-                    row.sort_unstable();
-                    row.dedup_by_key(|v| v.0);
-                    for &(s, k) in row.iter() {
-                        pbsrc.push(s);
-                        pbkind.push(k);
-                    }
-                    pbptr.push(pbsrc.len() as i32);
-                }
-                proteins.insert(pk, (po, p));
-                (po, p)
+                (0, 0, 0)
             };
-            let lk = Arc::as_ptr(&c.ligand) as usize;
+            let lk = std::ptr::from_ref(ligand);
             let (l, lf, bo, co) = if let Some(&v) = ligands.get(&lk) {
                 v
             } else {
-                let g = &c.ligand.graph;
+                let g = &ligand.nodes().graph;
                 let l = g.elements.len();
-                ensure!(
-                    l <= 1000,
-                    "GPU builder requires <=1000 ligand atoms to preserve the CPU's 999-radius-neighbor rule"
-                );
+
                 let lf = le.len();
                 let bo = lb.len();
                 let co = centers.len();
                 le.extend_from_slice(&g.elements);
                 lc.extend_from_slice(&g.chirality);
-                lb.resize(bo + l * l, -1);
-                centers.resize(co + l * 3, -99);
-                for b in &g.bonds {
-                    if ligand_only && b.kind == 4 {
-                        continue;
-                    }
-                    let slot = &mut lb[bo + b.dst as usize * l + b.src as usize];
-                    if *slot < 0 || b.kind < *slot {
-                        *slot = b.kind;
-                    }
+                if protein.is_some() {
+                    lb.extend_from_slice(ligand.bond_matrix());
+                } else {
+                    // Free conformers omit bonds of type 4.
+                    lb.extend(
+                        ligand
+                            .bond_matrix()
+                            .iter()
+                            .map(|&k| if k == 4 { -1 } else { k }),
+                    );
                 }
-                for &(i, ns) in &g.centers {
-                    centers[co + i as usize * 3..co + i as usize * 3 + 3].copy_from_slice(&ns);
-                }
+                centers.extend_from_slice(ligand.center_neighbors());
                 ligands.insert(lk, (l, lf, bo, co));
                 (l, lf, bo, co)
-            };
-            let protein_edges = if ligand_only {
-                0
-            } else {
-                c.protein.graph.bonds.len()
             };
             info.push(ComplexInfo {
                 l,
@@ -244,7 +276,36 @@ impl StaticGraphData {
             .all(|&n| n <= i32::MAX as usize),
             "GPU static graph exceeds i32 indexing"
         );
-        Ok(Arc::new(Self {
+
+        Ok(Self {
+            info,
+            pp,
+            pe,
+            le,
+            lc,
+            lb,
+            centers,
+            pbptr,
+            pbsrc,
+            pbkind,
+        })
+    }
+    fn upload(self, gpu: usize) -> Arc<StaticGraphData> {
+        let Self {
+            info,
+            pp,
+            pe,
+            le,
+            lc,
+            lb,
+            centers,
+            pbptr,
+            pbsrc,
+            pbkind,
+        } = self;
+        let device = cubecl::Device::Cuda(cubecl::device::CudaDevice::new(gpu));
+        let client = device.client();
+        Arc::new(StaticGraphData {
             protein: float_data(&client, &device, pp),
             pe: int_data(&client, &device, pe),
             le: int_data(&client, &device, le),
@@ -257,7 +318,13 @@ impl StaticGraphData {
             client,
             device,
             info,
-        }))
+        })
+    }
+}
+
+impl StaticGraphData {
+    pub fn ligand_only(inputs: &[UnboundLigand], gpu: usize) -> Result<Arc<Self>> {
+        Ok(HostGraph::collate(inputs.iter().map(|c| (c.ligand.as_ref(), None)))?.upload(gpu))
     }
 }
 struct Layout {
@@ -420,7 +487,7 @@ impl GpuDockingGraph {
             dst: IntBuffer::new(1, device),
             types: IntBuffer::new(1, device),
             edge_chiral: IntBuffer::new(1, device),
-            vectors: VectorBuffer::new(1, device),
+            vectors: VectorBuffer::new(1, device, DType::F16),
             ligand_ptr: crate::network::ints(
                 ligand_offsets.iter().map(|&v| v as i32).collect(),
                 device,
@@ -498,7 +565,7 @@ impl GpuDockingGraph {
         self.max_full_nodes = max_full_nodes;
         Ok(())
     }
-    fn reserve(&mut self, n: usize, e: usize) {
+    fn reserve(&mut self, n: usize, e: usize, dtype: DType) {
         if n > self.node_cap {
             self.node_cap = (n + n / 8 + 1).next_multiple_of(64);
             let cap = self.node_cap;
@@ -522,12 +589,30 @@ impl GpuDockingGraph {
             self.dst = IntBuffer::new(cap, &self.device);
             self.types = IntBuffer::new(cap, &self.device);
             self.edge_chiral = IntBuffer::new(cap, &self.device);
-            self.vectors = VectorBuffer::new(cap, &self.device);
+        }
+        if self.vectors.raw.dtype != dtype || self.vectors.tensor.dims()[0] < e * 3 {
+            self.vectors = VectorBuffer::new(self.edge_cap, &self.device, dtype);
         }
     }
     /// Return views of reusable output buffers. Consume the graph on the same
     /// CUDA stream before the next build; a subsequent build overwrites its data.
     pub fn build<'a>(
+        &mut self,
+        poses: impl IntoIterator<Item = &'a [Point]>,
+        cutoff: f32,
+        cap: usize,
+    ) -> Result<GpuGraph> {
+        self.build_host::<half::f16>(poses, cutoff, cap)
+    }
+    pub fn build_fp32<'a>(
+        &mut self,
+        poses: impl IntoIterator<Item = &'a [Point]>,
+        cutoff: f32,
+        cap: usize,
+    ) -> Result<GpuGraph> {
+        self.build_host::<f32>(poses, cutoff, cap)
+    }
+    fn build_host<'a, F: Float + burn::tensor::Element>(
         &mut self,
         poses: impl IntoIterator<Item = &'a [Point]>,
         cutoff: f32,
@@ -554,41 +639,9 @@ impl GpuDockingGraph {
         ensure!(count == self.poses, "pose count mismatch");
         let c = self.shared.client.clone();
         c.write(&self.positions.handle, Bytes::from_elems(flat));
-        self.build_current(cutoff, cap)
+        self.build_current::<F>(cutoff, cap)
     }
-    /// Coordinates remain on the GPU throughout conformer integration.
-    /// Scoring in FP32 also needs FP32 edge geometry. Reuse GPU topology and
-    /// regenerate vectors from FP32 node positions rather than casting FP16.
-    pub fn build_fp32<'a>(
-        &mut self,
-        positions: impl Iterator<Item = &'a [Point]>,
-        cutoff: f32,
-        cap: usize,
-    ) -> Result<GpuGraph> {
-        let mut graph = self.build(positions, cutoff, cap)?;
-        let e = graph.src.dims()[0];
-        let vectors = Tensor::<1>::empty([e.max(1) * 3], (&self.device, DType::F32));
-        let raw = raw_float(vectors.clone());
-        if e > 0 {
-            unsafe {
-                kernels::full_precision_vectors::launch_unchecked(
-                    &self.node_pos.client,
-                    CubeCount::Static((e * 3).div_ceil(256) as u32, 1, 1),
-                    CubeDim::new_1d(256),
-                    self.node_pos.clone().into_tensor_arg(),
-                    self.src.raw.clone().into_tensor_arg(),
-                    self.dst.raw.clone().into_tensor_arg(),
-                    BufferArg::from_raw_parts(raw.handle.clone(), e * 3),
-                );
-            }
-        }
-        graph.vectors = Tensor::from_dispatch(<Dispatch as PrefixView>::vector_prefix(
-            vectors.into_dispatch(),
-            e,
-        ));
-        Ok(graph)
-    }
-    pub fn build_tensor(
+    pub fn build_tensor<F: Float + burn::tensor::Element>(
         &mut self,
         positions: Tensor<2>,
         cutoff: f32,
@@ -601,9 +654,13 @@ impl GpuDockingGraph {
             "GPU graph position shape/dtype/device mismatch"
         );
         self.positions = raw_float(positions.reshape([*self.ligand_offsets.last().unwrap() * 3]));
-        self.build_current(cutoff, cap)
+        self.build_current::<F>(cutoff, cap)
     }
-    fn build_current(&mut self, cutoff: f32, cap: usize) -> Result<GpuGraph> {
+    fn build_current<F: Float + burn::tensor::Element>(
+        &mut self,
+        cutoff: f32,
+        cap: usize,
+    ) -> Result<GpuGraph> {
         ensure!(
             cutoff > 0.0 && cutoff.is_finite() && cap <= i32::MAX as usize,
             "invalid graph cutoff/cap"
@@ -709,7 +766,7 @@ impl GpuDockingGraph {
         let (n, e) = (read(0), read(1));
         ensure!(n >= 0 && e >= 0, "GPU graph count overflow");
         let (n, e) = (n as usize, e as usize);
-        self.reserve(n, e);
+        self.reserve(n, e, <F as burn::tensor::Element>::dtype());
         unsafe {
             kernels::nodes::launch_unchecked(
                 &c,
@@ -738,7 +795,7 @@ impl GpuDockingGraph {
                 out!(self.node_pose),
                 out!(self.original),
             );
-            kernels::ligand_edges::launch_unchecked(
+            kernels::ligand_edges::launch_unchecked::<F>(
                 &c,
                 CubeCount::Static(nl as u32, 1, 1),
                 block,
@@ -760,7 +817,7 @@ impl GpuDockingGraph {
                 r2,
             );
             if self.max_p > 0 {
-                kernels::protein_edges::launch_unchecked(
+                kernels::protein_edges::launch_unchecked::<F>(
                     &c,
                     CubeCount::Static(n.div_ceil(4) as u32, 1, 1),
                     CubeDim::new_1d(128),

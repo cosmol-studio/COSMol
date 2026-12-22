@@ -8,10 +8,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["packed-weights"]
 validation = ["cosmol-dock-model/validation"]
-packed-weights = ["cosmol-dock-model/packed-weights"]
-embedded-weights = ["packed-weights", "cosmol-dock-model/embedded-weights"]
 
 [dependencies]
 cosmol-dock-utils = { version = "0.1.0-rc.1", path = "../utils" }
@@ -22,12 +19,11 @@ serde_json.workspace = true
 toml.workspace = true
 csv = "1"
 rayon.workspace = true
+crossbeam-channel = "0.5"
 
 buildid = "1.1"
 cubecl-environment = { version = "=0.11.4", default-features = false }
 cudarc = { version = "=0.19.10", default-features = false, features = ["driver"] }
 
-
 [dev-dependencies]
-burn.workspace = true
 cosmolkit.workspace = true

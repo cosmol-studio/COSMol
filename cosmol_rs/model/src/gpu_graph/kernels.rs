@@ -1,6 +1,5 @@
 use cubecl::prelude::Tensor as KT;
 use cubecl::prelude::*;
-use half::f16;
 pub const META: usize = 10;
 #[cube]
 fn field(m: &KT<i32>, p: usize, #[comptime] k: usize) -> usize {
@@ -306,7 +305,7 @@ pub fn nodes(
     }
 }
 #[cube]
-fn edge(
+fn edge<F: Float>(
     at: usize,
     s: usize,
     d: usize,
@@ -317,18 +316,18 @@ fn edge(
     dst: &mut [i32],
     types: &mut [i32],
     chiral: &mut [i32],
-    vectors: &mut [f16],
+    vectors: &mut [F],
 ) {
     src[at] = s as i32;
     dst[at] = d as i32;
     types[at] = kind;
     chiral[at] = chir;
     for a in 0..3 {
-        vectors[at * 3 + a] = f16::cast_from(node_pos[s * 3 + a] - node_pos[d * 3 + a]);
+        vectors[at * 3 + a] = F::cast_from(node_pos[s * 3 + a] - node_pos[d * 3 + a]);
     }
 }
 #[cube(launch_unchecked)]
-pub fn ligand_edges(
+pub fn ligand_edges<F: Float>(
     meta: &KT<i32>,
     query_pose: &KT<i32>,
     positions: &KT<f32>,
@@ -343,7 +342,7 @@ pub fn ligand_edges(
     dst: &mut [i32],
     types: &mut [i32],
     chiral: &mut [i32],
-    vectors: &mut [f16],
+    vectors: &mut [F],
     r2: f32,
 ) {
     let q = CUBE_POS_X as usize;
@@ -418,7 +417,7 @@ pub fn ligand_edges(
     }
 }
 #[cube(launch_unchecked)]
-pub fn protein_edges(
+pub fn protein_edges<F: Float>(
     meta: &KT<i32>,
     hits: &KT<i32>,
     map: &KT<i32>,
@@ -435,7 +434,7 @@ pub fn protein_edges(
     dst: &mut [i32],
     types: &mut [i32],
     chiral: &mut [i32],
-    vectors: &mut [f16],
+    vectors: &mut [F],
 ) {
     let nodes = totals[0] as usize;
     let node = ABSOLUTE_POS as usize / 32;
@@ -509,16 +508,5 @@ pub fn protein_edges(
             }
             carry += total;
         }
-    }
-}
-
-/// Reconstruct from original FP32 node coordinates, never upcast rounded half vectors.
-#[cube(launch_unchecked)]
-pub fn full_precision_vectors(positions: &KT<f32>, src: &KT<i32>, dst: &KT<i32>, out: &mut [f32]) {
-    let i = ABSOLUTE_POS as usize;
-    if i < out.len() {
-        let e = i / 3;
-        let a = i % 3;
-        out[i] = positions[src[e] as usize * 3 + a] - positions[dst[e] as usize * 3 + a];
     }
 }

@@ -1,7 +1,7 @@
 //! Exercises public APIs without depending on the CLI crate.
 use anyhow::{Result, ensure};
 use cosmol_dock_model::{
-    ConformerOptions, DockingOptions, ModelConfig,
+    COSMol, ConformerOptions, DockingBatch, DockingOptions, ModelConfig,
     screening::{self, ScreeningConfig, ScreeningOptions},
 };
 use cosmol_dock_utils::{
@@ -26,7 +26,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         assets.join("ckpt/Joint_all_v6.2.ckpt"),
         assets.join("ckpt/Pose_ranker_v6.ckpt"),
     );
-    let mut runtime = models.load(gpu)?;
+    let model = COSMol::load(&models, gpu)?;
     let tasks = [DockingTask {
         complex_name: Some("6fe5".into()),
         protein_path: "input/6fe5_protein.pdb".into(),
@@ -39,7 +39,10 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         steps: 2,
         ..Default::default()
     };
-    let (results, _) = runtime.infer(&inputs, &options)?;
+    let (results, _) = model.dock(
+        &DockingBatch::collate(inputs.clone())?.into_device(gpu),
+        &options,
+    )?;
     ensure!(results.len() == 1 && results[0].poses.len() == 2);
     ensure!(
         results[0]
@@ -51,7 +54,6 @@ fn library_docking_screening_and_conformations() -> Result<()> {
     ensure!(out.join("dock/6fe5/scores.csv").is_file());
 
     // Reuse the very same model for a screening batch and optional free ensemble.
-    runtime.enable_conformations(&models.joint, true)?;
     let records: Vec<_> = ["CCO", "C1CC", "N[C@@H](C)C(=O)O"]
         .into_iter()
         .enumerate()
@@ -80,7 +82,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         ..Default::default()
     };
     let (rows, _) = screening::infer_batch(
-        &runtime,
+        &model,
         &prepared,
         &inputs[0].protein,
         center,
@@ -99,7 +101,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         ));
     }
     cosmol_dock_utils::screening::write_results(&out.join("batch/scores.csv"), &rows)?;
-    drop(runtime);
+    drop(model);
 
     // Dataset API owns workers and reports; the second call resumes without work.
     let data = out.join("data");
@@ -109,7 +111,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         assets.join("input/6fe5_protein.pdb"),
         target.join("protein/fixture_protein.pdb"),
     )?;
-    let p = mean(&inputs[0].ligand.graph.positions);
+    let p = mean(&inputs[0].ligand.nodes().graph.positions);
     fs::write(
         target.join("protein/fixture_ligand.mol2"),
         format!(
@@ -123,7 +125,6 @@ fn library_docking_screening_and_conformations() -> Result<()> {
     )?;
     let mut config = ScreeningConfig::new(models, data, out.join("screen"));
     config.gpus = vec![gpu];
-    config.allow_compile = true;
     config.options = options;
     let first = screening::run(config.clone())?;
     ensure!(first.scored == 2 && first.inferred == 2 && first.failed == 0);
@@ -135,11 +136,14 @@ fn library_docking_screening_and_conformations() -> Result<()> {
     ensure!(format!("{changed:#}").contains("run settings, scoring protocol or inputs changed"));
 
     // Joint-only loader and the data crate's atom-preserving export.
-    let runtime = ModelConfig::conformations(assets.join("ckpt/Joint_all_v6.2.ckpt")).load(gpu)?;
-    ensure!(runtime.scoring_protocol().is_null());
+    let model = COSMol::load(
+        &ModelConfig::conformations(assets.join("ckpt/Joint_all_v6.2.ckpt")),
+        gpu,
+    )?;
+    ensure!(model.scoring_protocol().is_null());
     let input = chemistry::unbound_description(&assets, "[H]C([H])([H])O[H]", true)?;
-    ensure!(input.ligand.graph.elements == [1, 6, 1, 1, 8, 1]);
-    let (mut poses, _) = runtime.infer_conformations(
+    ensure!(input.ligand.nodes().graph.elements == [1, 6, 1, 1, 8, 1]);
+    let (mut poses, _) = model.generate_conformers(
         std::slice::from_ref(&input),
         &ConformerOptions::standalone(),
     )?;
@@ -147,7 +151,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
     output::write_conformers(&out.join("conformer"), &input, &mut poses[0])?;
     ensure!(out.join("conformer/39.sdf").is_file());
     let read = chemistry::unbound_description(&out.join("conformer"), "39.sdf", true)?;
-    ensure!(read.ligand.graph.elements == input.ligand.graph.elements);
+    ensure!(read.ligand.nodes().graph.elements == input.ligand.nodes().graph.elements);
     println!("Library workflow validation: {}", out.display());
     Ok(())
 }

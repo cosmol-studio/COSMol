@@ -14,8 +14,8 @@ fn main() -> Result<()> {
     c.validate()?;
     eprintln!(
         "{} ligand atoms, {} protein atoms",
-        c.ligand.graph.elements.len(),
-        c.protein.graph.elements.len()
+        c.ligand.nodes().graph.elements.len(),
+        c.protein.nodes().graph.elements.len()
     );
     PreparedBatch::new(&[c]).write(Path::new(&args[3]))?;
     Ok(())

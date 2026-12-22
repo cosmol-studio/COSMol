@@ -117,21 +117,21 @@ fn harmonic_samples_are_finite_and_centered() {
 }
 #[test]
 fn wire_format_preserves_shared_receptor() {
-    let protein = Arc::new(Protein {
+    let protein = Protein {
         graph: atom_graph(vec![[0.0; 3]]),
         backbone_positions: vec![[0.0; 3]],
         backbone_atom_types: vec![4],
         backbone_residue_types: vec![0],
-    });
-    let ligand = Arc::new(Ligand {
+    };
+    let ligand = Ligand {
         graph: atom_graph(vec![[0.0; 3]]),
         sdf_template: String::new(),
-    });
-    let a = PreparedComplex {
-        version: 1,
+    };
+    let a = PreparedDocking {
+        seed: None,
         name: "a".into(),
-        ligand,
-        protein,
+        ligand: Arc::new(PreparedLigand::new(ligand).unwrap()),
+        protein: Arc::new(PreparedProtein::new(protein).unwrap()),
         pocket_center: None,
     };
     let mut b = a.clone();

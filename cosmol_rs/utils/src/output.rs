@@ -1,5 +1,5 @@
 //! Inference results and SDF/CSV export; this module does not depend on the model.
-use crate::{Point, PreparedComplex, UnboundLigand, chemistry, input::validate_batch};
+use crate::{Point, PreparedDocking, UnboundLigand, chemistry, input::validate_batch};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::Path};
@@ -19,7 +19,7 @@ pub struct DockResult {
 
 pub fn write_docking_results(
     out: &Path,
-    complexes: &[PreparedComplex],
+    complexes: &[PreparedDocking],
     results: &[DockResult],
 ) -> Result<()> {
     validate_batch(complexes)?;
@@ -45,7 +45,11 @@ pub fn write_docking_results(
         let width = 2.max(result.poses.len().to_string().len());
         for (i, pose) in result.poses.iter().enumerate() {
             let name = format!("rank{:0width$}_{:.3}.sdf", i + 1, pose.score);
-            chemistry::write_pose(&complex.ligand, &pose.coordinates, &directory.join(&name))?;
+            chemistry::write_pose(
+                complex.ligand.nodes(),
+                &pose.coordinates,
+                &directory.join(&name),
+            )?;
             written.insert(name.clone());
             csv.push_str(&format!("{},{:.8},{}\n", i + 1, pose.score, name));
         }
@@ -76,7 +80,11 @@ pub fn write_conformers(
     chemistry::align_conformers(poses)?;
     fs::create_dir_all(directory)?;
     for (i, pose) in poses.iter().enumerate() {
-        chemistry::write_pose(&input.ligand, pose, &directory.join(format!("{i}.sdf")))?;
+        chemistry::write_pose(
+            input.ligand.nodes(),
+            pose,
+            &directory.join(format!("{i}.sdf")),
+        )?;
     }
     Ok(())
 }

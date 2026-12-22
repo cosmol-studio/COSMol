@@ -1,8 +1,8 @@
 //! Free conformers: shared Joint weights/FP16 kernels, GPU CSR and integration.
 use crate::{
+    COSMol, Timings,
     gpu_graph::{GpuDockingGraph, StaticGraphData},
-    network::{GpuGraph, try_download},
-    runtime::{Runtime, Timings},
+    network::try_download,
 };
 use anyhow::{Result, ensure};
 use burn::{
@@ -13,11 +13,7 @@ use burn::{
     tensor::{DType, Shape, Tensor},
 };
 use burn_cubecl::{Cube, CubeBackend, tensor::CubeTensor};
-use cosmol_dock_utils::{
-    graph::{self, Graph},
-    prior::HarmonicPrior,
-    *,
-};
+use cosmol_dock_utils::*;
 use cubecl::prelude::*;
 use half::f16;
 use rand::{SeedableRng, rngs::StdRng};
@@ -152,20 +148,20 @@ fn time(step: usize, steps: usize) -> f32 {
         1.0 - (steps - step) as f32 * spacing
     }
 }
-impl Runtime {
+impl COSMol {
     pub fn learned_conformer_pose_limit(&self) -> Option<usize> {
         let n = self.conf_pose_limit.load(Ordering::Relaxed);
         (n < usize::MAX).then_some(n)
     }
-    pub fn infer_conformations(
+    pub fn generate_conformers(
         &self,
         inputs: &[UnboundLigand],
         options: &ConformerOptions,
     ) -> Result<(Vec<Vec<Vec<Point>>>, Timings)> {
-        self.infer_conformations_with_initial(inputs, options, None)
+        self.generate_conformers_with_initial(inputs, options, None)
     }
     /// Initial poses use ligand-major, conformation-minor ordering, as Python.
-    pub fn infer_conformations_with_initial(
+    pub fn generate_conformers_with_initial(
         &self,
         inputs: &[UnboundLigand],
         options: &ConformerOptions,
@@ -181,40 +177,7 @@ impl Runtime {
             "invalid conformer options"
         );
         let start = Instant::now();
-        // This validated placeholder is never included by ligand_only().
-        let receptor = Arc::new(Protein {
-            graph: AtomGraph {
-                elements: vec![6],
-                positions: vec![[0.0; 3]],
-                bonds: vec![],
-                chirality: vec![0],
-                centers: vec![],
-            },
-            backbone_positions: vec![],
-            backbone_atom_types: vec![],
-            backbone_residue_types: vec![],
-        });
-        let complexes: Vec<_> = inputs
-            .iter()
-            .enumerate()
-            .map(|(i, g)| PreparedComplex {
-                version: 1,
-                name: format!("conf_{i}"),
-                ligand: g.ligand.clone(),
-                protein: receptor.clone(),
-                pocket_center: Some([0.0; 3]),
-            })
-            .collect();
-        for c in &complexes {
-            c.validate()?;
-        }
-        let gpu = self.gpu_graph_enabled()
-            && inputs.iter().all(|g| g.ligand.graph.elements.len() <= 1000);
-        let shared = if gpu {
-            Some(StaticGraphData::ligand_only(&complexes, self.gpu)?)
-        } else {
-            None
-        };
+        let shared = StaticGraphData::ligand_only(inputs, self.gpu)?;
         let owners: Vec<_> = (0..inputs.len())
             .flat_map(|i| std::iter::repeat_n(i, options.num_conformations))
             .collect();
@@ -227,7 +190,7 @@ impl Runtime {
             );
             for (p, &owner) in initial.iter().zip(&owners) {
                 ensure!(
-                    p.len() == inputs[owner].ligand.graph.elements.len()
+                    p.len() == inputs[owner].ligand.nodes().graph.elements.len()
                         && p.iter().flatten().all(|v| v.is_finite()),
                     "invalid initial conformer"
                 );
@@ -235,10 +198,7 @@ impl Runtime {
             initial.to_vec()
         } else {
             let mut rng = StdRng::seed_from_u64(options.seed);
-            let priors: Vec<_> = inputs
-                .par_iter()
-                .map(|g| HarmonicPrior::new(&g.ligand.graph))
-                .collect();
+            let priors: Vec<_> = inputs.par_iter().map(|g| g.ligand.prior()).collect();
             let mut poses = Vec::with_capacity(owners.len());
             for prior in &priors {
                 for _ in 0..options.num_conformations {
@@ -260,7 +220,7 @@ impl Runtime {
                 let n = poses[end].len();
                 let cost = (n as u64)
                     .saturating_mul(n as u64)
-                    .saturating_mul(if self.pure { 2048 } else { 8192 });
+                    .saturating_mul(if self.precision.is_fp16() { 2048 } else { 8192 });
                 if end > offset
                     && (atoms + n > options.atom_budget || bytes.saturating_add(cost) > memory)
                 {
@@ -271,7 +231,6 @@ impl Runtime {
                 end += 1;
             }
             let coords = self.conformer_chunk(
-                &complexes,
                 shared.clone(),
                 &owners[offset..end],
                 &poses[offset..end],
@@ -291,8 +250,7 @@ impl Runtime {
     }
     fn conformer_chunk(
         &self,
-        complexes: &[PreparedComplex],
-        shared: Option<Arc<StaticGraphData>>,
+        shared: Arc<StaticGraphData>,
         owners: &[usize],
         initial: &[Vec<Point>],
         options: &ConformerOptions,
@@ -316,30 +274,14 @@ impl Runtime {
         for step in start_step..options.steps {
             let attempt = (|| -> Result<Tensor<2>> {
                 let gt = Instant::now();
-                let graph = if let Some(shared) = shared.as_ref() {
-                    if plan.is_none() {
-                        plan = Some(GpuDockingGraph::new(shared.clone(), owners, &self.device)?);
-                    }
-                    plan.as_mut()
-                        .unwrap()
-                        .build_tensor(positions.clone(), 8.0, 999)?
+                if plan.is_none() {
+                    plan = Some(GpuDockingGraph::new(shared.clone(), owners, &self.device)?);
+                }
+                let plan = plan.as_mut().unwrap();
+                let graph = if self.precision.is_fp16() {
+                    plan.build_tensor::<f16>(positions.clone(), 8.0, 999)?
                 } else {
-                    let p = points(positions.clone())?;
-                    let mut offset = 0;
-                    let gs: Vec<_> = owners
-                        .iter()
-                        .zip(initial)
-                        .map(|(&owner, old)| {
-                            let g = graph::conformation(
-                                &complexes[owner].ligand.graph,
-                                &p[offset..offset + old.len()],
-                                8.0,
-                            );
-                            offset += old.len();
-                            g
-                        })
-                        .collect();
-                    GpuGraph::upload_mode(&Graph::batch(&gs), &self.device, self.pure)
+                    plan.build_tensor::<f32>(positions.clone(), 8.0, 999)?
                 };
                 timings.graph_seconds += gt.elapsed().as_secs_f64();
                 timings.max_batch_nodes = timings.max_batch_nodes.max(graph.nodes);
@@ -384,7 +326,6 @@ impl Runtime {
                     while offset < owners.len() {
                         let end = (offset + *limit).min(owners.len());
                         result.extend(self.conformer_chunk(
-                            complexes,
                             shared.clone(),
                             &owners[offset..end],
                             &split[offset..end],

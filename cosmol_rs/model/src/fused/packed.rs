@@ -33,59 +33,16 @@ pub const W2: usize = 263808;
 pub const B2: usize = 329344;
 pub const CW: usize = 329600;
 pub const LEN: usize = 345984;
-pub fn load(w: &mut Weights, p: &str) -> Result<Tensor<1>> {
-    load_layout(w, p, false)
-}
-/// QKV and edge kernels only read the prefix before DyT/update parameters.
+/// Only the interaction prefix is needed. Updates use their own projections.
 pub(crate) fn load_interaction(w: &mut Weights, p: &str) -> Result<Tensor<1>> {
-    load_layout(w, p, true)
-}
-fn load_layout(w: &mut Weights, p: &str, interaction_only: bool) -> Result<Tensor<1>> {
-    let tk = super::native::device_k(&w.device);
-    // CPU preparation can include every supported layout in one portable file.
-    #[cfg(feature = "packed-weights")]
-    let tk = if std::env::var_os("COSMOL_EXPORT_WEIGHTS").is_some() {
-        if let Ok(value) = std::env::var("COSMOL_PREPARE_MMA_K") {
-            let prepared = if value == "all" { tk } else { value.parse()? };
-            ensure!([0, 8, 16].contains(&prepared), "MMA K must be 0, 8 or 16");
-            prepared
-        } else {
-            tk
-        }
-    } else {
-        tk
-    };
-    let key = format!("fused:{p}:mma{tk}");
-    #[cfg(feature = "packed-weights")]
+    let tk = w.mma_k;
+    let name = format!("{p}.interaction.k{tk}");
     if w.is_prepared() {
-        let names = [
-            "lin_Q",
-            "lin_K",
-            "lin_V",
-            "lin_Q_vec",
-            "lin_K_vec",
-            "lin_V_vec",
-            "edge_V_j",
-            "edge",
-            "edge_encoder.0",
-            "filter_mlp",
-            "direction_mlp",
-        ]
-        .map(|name| format!("{p}.{name}"));
-        w.mark_linear_used(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        return if interaction_only {
-            w.prepared_prefix(&key, DW)
-        } else {
-            w.prepared_tensor(&key)
-        };
+        let tensor = w.tensor::<1>(&name)?;
+        ensure!(tensor.dims() == [DW], "invalid packed interaction {name}");
+        return Ok(tensor);
     }
-    #[cfg(feature = "packed-weights")]
-    let recording = w.is_recording();
-    #[cfg(not(feature = "packed-weights"))]
-    let recording = false;
-    let complete_layout = !interaction_only || recording;
-    let u = p.replace(".interactions.", ".update.");
-    let mut values = Vec::with_capacity(if complete_layout { LEN } else { DW });
+    let mut values = Vec::with_capacity(DW);
     fn add(
         w: &mut Weights,
         out: &mut Vec<f32>,
@@ -95,7 +52,7 @@ fn load_layout(w: &mut Weights, p: &str, interaction_only: bool) -> Result<Tenso
     ) -> Result<()> {
         ensure!(out.len() == start, "packed layer offset mismatch");
         for name in names {
-            let (v, _) = w.raw_values(&name)?;
+            let (v, _) = w.values(&name)?;
             out.extend(v);
         }
         ensure!(out.len() == start + len, "packed layer shape mismatch");
@@ -185,93 +142,8 @@ fn load_layout(w: &mut Weights, p: &str, interaction_only: bool) -> Result<Tenso
             format!("{}.direction_mlp.bias", p),
         ],
     )?;
-    if complete_layout {
-        add(
-            w,
-            &mut values,
-            DW,
-            128,
-            vec![format!("{}.dyt_scalar.weight", p)],
-        )?;
-        add(
-            w,
-            &mut values,
-            DB,
-            128,
-            vec![format!("{}.dyt_scalar.bias", p)],
-        )?;
-        add(
-            w,
-            &mut values,
-            DVW,
-            128,
-            vec![format!("{}.dyt_vector.weight", p)],
-        )?;
-        add(
-            w,
-            &mut values,
-            MW,
-            32768,
-            vec![format!("{}.channel_mix.weight", u)],
-        )?;
-        add(
-            w,
-            &mut values,
-            W1,
-            65536,
-            vec![format!("{}.intra_node_context_net.0.weight", u)],
-        )?;
-        add(
-            w,
-            &mut values,
-            B1,
-            256,
-            vec![format!("{}.intra_node_context_net.0.bias", u)],
-        )?;
-        add(
-            w,
-            &mut values,
-            W2,
-            65536,
-            vec![format!("{}.intra_node_context_net.2.weight", u)],
-        )?;
-        add(
-            w,
-            &mut values,
-            B2,
-            256,
-            vec![format!("{}.intra_node_context_net.2.bias", u)],
-        )?;
-        add(
-            w,
-            &mut values,
-            CW,
-            16384,
-            vec![format!("{}.linear_cross.weight", u)],
-        )?;
-    }
-    #[cfg(feature = "packed-weights")]
-    if w.is_recording() && std::env::var("COSMOL_PREPARE_MMA_K").as_deref() == Ok("all") {
-        for alternative in [0, 8, 16].into_iter().filter(|&k| k != tk) {
-            let mut layout = values.clone();
-            super::native::pack_values(&mut layout, alternative);
-            w.record_fp16(format!("fused:{p}:mma{alternative}"), &layout, vec![LEN])?;
-        }
-    }
-    if complete_layout {
-        super::native::pack_values(&mut values, tk);
-    } else {
-        super::native::pack_interaction(&mut values, tk);
-    }
-    if interaction_only {
-        #[cfg(feature = "packed-weights")]
-        if w.is_recording() {
-            w.record_fp16(key, &values, vec![LEN])?;
-        }
-        values.truncate(DW);
-        return Ok(crate::weights::upload(values, vec![DW], &w.device, true));
-    }
-    w.named_upload(&key, values, vec![LEN])
+    super::native::pack_interaction(&mut values, tk);
+    w.upload(&name, crate::weights::host_data(values, vec![DW], true))
 }
 
 #[cube]

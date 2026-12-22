@@ -8,7 +8,6 @@ use crate::{
 use anyhow::{Result, ensure};
 use burn::tensor::{Device, Int, Tensor, TensorData, activation::silu};
 use cosmol_dock_utils::{Point, graph::Graph};
-use std::path::Path;
 
 #[derive(Clone)]
 pub struct GpuGraph {
@@ -37,10 +36,7 @@ pub fn points(v: &[Point], device: &Device) -> Tensor<2> {
     )
 }
 impl GpuGraph {
-    pub fn upload(g: &Graph, device: &Device) -> Self {
-        Self::upload_mode(g, device, false)
-    }
-    pub fn upload_mode(g: &Graph, device: &Device, pure: bool) -> Self {
+    fn upload(g: &Graph, device: &Device, fp16: bool) -> Self {
         Self {
             x: ints(g.elements.clone(), device),
             chirality: ints(g.chirality.clone(), device),
@@ -51,7 +47,7 @@ impl GpuGraph {
             edge_chiral: ints(g.edge_chiral.clone(), device),
             vectors: {
                 let t = points(&g.vectors, device);
-                if pure {
+                if fp16 {
                     t.cast(burn::tensor::FloatDType::F16)
                 } else {
                     t
@@ -148,17 +144,7 @@ impl Backbone {
         let coeff = w.scalar("model.representation.rbf.coeff")?;
         let rbf = Linear::load(w, "model.representation.rbf_liner")?;
         // Select storage and execution together: no unused fallback weights on CUDA.
-        let use_fused =
-            w.pure && crate::fused::enabled() && crate::fused::native::device_k(&w.device) > 0;
-        #[cfg(feature = "packed-weights")]
-        if w.is_recording() {
-            // A portable export must remain usable by both paths and all MMA layouts.
-            for i in 0..layers {
-                let p = format!("model.representation.interactions.{i}");
-                let _ = crate::fused::packed::load(w, &p)?;
-                let _ = unfused::Layer::load(w, &p)?;
-            }
-        }
+        let use_fused = w.mma_k > 0;
         let blocks = if use_fused {
             Layers::Fused(
                 (0..layers)
@@ -177,7 +163,8 @@ impl Backbone {
             )
         };
         let deep_residual = if w.contains("model.representation.deep_residual_strengths") {
-            let (strengths, shape) = w.values("model.representation.deep_residual_strengths")?;
+            let (strengths, shape) =
+                w.coefficients("model.representation.deep_residual_strengths")?;
             ensure!(
                 shape == [strengths.len()] && !strengths.is_empty() && strengths.len() <= layers,
                 "invalid deep residual strengths"
@@ -352,10 +339,9 @@ impl ConformationHead {
     }
 }
 pub struct JointModel {
-    strict_pocket: bool,
-    conf: Option<ConformationHead>,
+    conf: ConformationHead,
     pub device: Device,
-    pure: bool,
+    fp16: bool,
     backbone: Backbone,
     atomic: Tensor<2>,
     chiral: Tensor<2>,
@@ -389,84 +375,45 @@ pub struct DockOutput {
     pub shift: Tensor<2>,
 }
 impl JointModel {
-    /// Independent, original-weight FP32 model for blind-pocket precision audits.
-    pub fn load_strict_pocket(path: &Path, device: &Device) -> Result<Self> {
-        ensure!(
-            path.extension().is_some_and(|v| v == "ckpt"),
-            "strict FP32 pocket prediction requires original .ckpt weights"
-        );
-        let mut model = Self::load_mode(path, device, false, false)?;
-        model.strict_pocket = true;
-        Ok(model)
-    }
-
-    pub fn is_pure_fp16(&self) -> bool {
-        self.pure
-    }
-    pub fn load(path: &Path, device: &Device, half: bool) -> Result<Self> {
-        Self::load_mode(path, device, half, false)
-    }
-    pub fn load_mode(path: &Path, device: &Device, half: bool, pure: bool) -> Result<Self> {
-        let mut w = Weights::open(path, device, half || pure)?;
-        w.pure = pure;
+    pub(crate) fn load(w: &mut Weights) -> Result<Self> {
+        let fp16 = w.fp16;
         let m = Self {
-            strict_pocket: false,
-            conf: None,
-            device: device.clone(),
-            pure,
-            backbone: Backbone::load(&mut w, 8, 8.0)?,
+            conf: ConformationHead::load(w)?,
+            device: w.device.clone(),
+            fp16,
+            backbone: Backbone::load(w, 8, 8.0)?,
             atomic: w.tensor("model.atom_encoder.atomic_num_emb.weight")?,
             chiral: w.tensor("model.atom_encoder.chirality_feat_emb.weight")?,
             ligand: w.tensor("model.atom_encoder.ligand_mask_emb.weight")?,
             task: w.tensor("model.atom_encoder.task_feat_emb.weight")?,
             time_offset: w.tensor("model.atom_encoder.t_rbf.offset")?,
             time_coeff: w.scalar("model.atom_encoder.t_rbf.coeff")?,
-            time_linear: Linear::load(&mut w, "model.atom_encoder.n_step_liner")?,
+            time_linear: Linear::load(w, "model.atom_encoder.n_step_liner")?,
             edge: w.tensor("model.edge_encoder.bond_type_emb.weight")?,
             edge_chiral: w.tensor("model.edge_encoder.edge_chirality_feat_emb.weight")?,
             pocket_atom: w.tensor("model.pocket_atom_type.weight")?,
             pocket_res: w.tensor("model.pocket_residue_type.weight")?,
             pocket_edge: w.tensor("model.pocket_edge_type.weight")?,
-            pocket_out: Linear::load(&mut w, "model.pocket_output.output_layer")?,
+            pocket_out: Linear::load(w, "model.pocket_output.output_layer")?,
             rank_atom: w.tensor("model.pocket_ranker_atom_encoder.atomic_num_emb.weight")?,
             rank_edge: w.tensor("model.pocket_ranker_edge_type.weight")?,
-            rank_out: Mlp::load(&mut w, "model.pocket_ranker_output.score")?,
-            dock_out: Linear::load(&mut w, "model.dock_output.output_layer")?,
-            dock_mlp: Mlp::load(&mut w, "model.dock_output.output_mlp")?,
-            axis0: Linear::load(&mut w, "model.dock_output.rotation_axis_0")?,
-            axis: Linear::load(&mut w, "model.dock_output.rotation_axis")?,
-            theta: Linear::load(&mut w, "model.dock_output.theta")?,
-            shift: Linear::load(&mut w, "model.dock_output.shift")?,
+            rank_out: Mlp::load(w, "model.pocket_ranker_output.score")?,
+            dock_out: Linear::load(w, "model.dock_output.output_layer")?,
+            dock_mlp: Mlp::load(w, "model.dock_output.output_mlp")?,
+            axis0: Linear::load(w, "model.dock_output.rotation_axis_0")?,
+            axis: Linear::load(w, "model.dock_output.rotation_axis")?,
+            theta: Linear::load(w, "model.dock_output.theta")?,
+            shift: Linear::load(w, "model.dock_output.shift")?,
             alpha: w.scalar("model.dock_output.alpha")?,
             scale: w.scalar("model.dock_output.weight")?,
         };
-        // Include the lazy conformation head when exporting a complete checkpoint.
-        #[cfg(feature = "packed-weights")]
-        if w.is_recording() {
-            let _ = ConformationHead::load(&mut w)?;
-        }
         let (a, b) = w.count();
-        eprintln!("Joint checkpoint: loaded {a}/{b} tensors (unused task heads stay on disk)");
-        w.finish()?;
+        eprintln!("Joint checkpoint: loaded {a}/{b} tensors");
         Ok(m)
-    }
-    /// Load only the conformation output tensors; all encoders and 8 backbone
-    /// layers are the existing resident JointModel weights.
-    pub fn enable_conformations(&mut self, path: &Path, half: bool) -> Result<()> {
-        if self.conf.is_none() {
-            let mut w = Weights::open(path, &self.device, half || self.pure)?;
-            w.pure = self.pure;
-            self.conf = Some(ConformationHead::load(&mut w)?);
-            eprintln!(
-                "Conformation head: loaded {} tensors; sharing Joint encoders and 8 backbone layers",
-                w.count().0
-            );
-        }
-        Ok(())
     }
     fn time_tensor(&self, time: f32) -> Tensor<1> {
         let t = if time > 0.8 { 1.0 } else { time };
-        if self.pure {
+        if self.fp16 {
             // Upload the final storage type; no scalar F32->F16 kernel per step.
             Tensor::from_data(
                 TensorData::new(vec![half::f16::from_f32(t)], [1]),
@@ -477,16 +424,13 @@ impl JointModel {
         }
     }
     pub fn conformation_gpu(&self, gg: GpuGraph, time: f32) -> Result<Tensor<2>> {
-        let head = self
-            .conf
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("conformation head not enabled"))?;
+        let head = &self.conf;
         let time = self.time_tensor(time);
         let dt = ((self.time_offset.clone().neg() + time).powf_scalar(2.0) * self.time_coeff)
             .exp()
             .unsqueeze();
         let te = self.time_linear.forward(dt);
-        let (x, v) = if self.pure && crate::fused::enabled() {
+        let (x, v) = if self.fp16 && crate::fused::enabled() {
             self.backbone.fused_forward(
                 &gg,
                 8,
@@ -509,7 +453,7 @@ impl JointModel {
                 + embed(&self.edge_chiral, gg.edge_chiral.clone());
             self.backbone.forward(x, e, &gg, 8)
         };
-        if self.pure && crate::fused::enabled() {
+        if self.fp16 && crate::fused::enabled() {
             let (w, b) = head.vector.parameters();
             Ok(crate::fused::conf_head(
                 x,
@@ -529,15 +473,8 @@ impl JointModel {
         }
     }
     pub fn pocket(&self, g: &Graph) -> Tensor<2> {
-        if self.strict_pocket {
-            crate::strict_matmul::with(|| self.pocket_impl(g))
-        } else {
-            self.pocket_impl(g)
-        }
-    }
-    fn pocket_impl(&self, g: &Graph) -> Tensor<2> {
-        let gg = GpuGraph::upload_mode(g, &self.device, self.pure);
-        let (_, v) = if self.pure && crate::fused::enabled() {
+        let gg = GpuGraph::upload(g, &self.device, self.fp16);
+        let (_, v) = if self.fp16 && crate::fused::enabled() {
             self.backbone.fused_forward(
                 &gg,
                 8,
@@ -561,15 +498,8 @@ impl JointModel {
             .squeeze_dim(2)
     }
     pub fn rank(&self, g: &Graph) -> Tensor<2> {
-        if self.strict_pocket {
-            crate::strict_matmul::with(|| self.rank_impl(g))
-        } else {
-            self.rank_impl(g)
-        }
-    }
-    fn rank_impl(&self, g: &Graph) -> Tensor<2> {
-        let gg = GpuGraph::upload_mode(g, &self.device, self.pure);
-        let (x, _) = if self.pure && crate::fused::enabled() {
+        let gg = GpuGraph::upload(g, &self.device, self.fp16);
+        let (x, _) = if self.fp16 && crate::fused::enabled() {
             self.backbone.fused_forward(
                 &gg,
                 8,
@@ -589,20 +519,15 @@ impl JointModel {
         };
         self.rank_out.forward(x.select(0, gg.ligand))
     }
-    pub fn dock(&self, g: &Graph, time: f32) -> DockOutput {
-        self.dock_gpu(GpuGraph::upload_mode(g, &self.device, self.pure), time)
-    }
-    pub fn dock_gpu(&self, gg: GpuGraph, time: f32) -> DockOutput {
-        self.dock_uploaded(gg, self.time_tensor(time))
-    }
-    pub fn dock_uploaded(&self, gg: GpuGraph, time: Tensor<1>) -> DockOutput {
+    pub(crate) fn dock(&self, gg: GpuGraph, time: f32) -> DockOutput {
+        let time = self.time_tensor(time);
         #[cfg(feature = "validation")]
         let _local_scope = crate::fused::local::docking_scope();
         let dt = ((self.time_offset.clone().neg() + time).powf_scalar(2.0) * self.time_coeff)
             .exp()
             .unsqueeze();
         let te = self.time_linear.forward(dt);
-        let (x, v) = if self.pure && crate::fused::enabled() {
+        let (x, v) = if self.fp16 && crate::fused::enabled() {
             self.backbone.fused_forward(
                 &gg,
                 6,
@@ -626,7 +551,7 @@ impl JointModel {
                 + embed(&self.edge_chiral, gg.edge_chiral.clone());
             self.backbone.forward(x, e, &gg, 6)
         };
-        if self.pure && crate::fused::enabled() {
+        if self.fp16 && crate::fused::enabled() {
             let (rw, rb) = self.dock_out.parameters();
             let p = self.dock_mlp.parameters();
             let (aw0, ab0) = self.axis0.parameters();
@@ -688,11 +613,7 @@ impl JointModel {
     }
 }
 pub struct PoseRanker {
-    pub(crate) half: bool,
-    pub(crate) strict_fp32: bool,
     pub target_encoding: crate::scoring::TargetEncoding,
-    device: Device,
-    pure: bool,
     backbone: Backbone,
     atomic: Tensor<2>,
     ligand: Tensor<2>,
@@ -701,32 +622,10 @@ pub struct PoseRanker {
     num_layers: usize,
 }
 impl PoseRanker {
-    pub fn load_fp32(
-        path: &Path,
-        device: &Device,
-        encoding: crate::scoring::TargetEncoding,
-        strict: bool,
-    ) -> Result<Self> {
-        let mut model = Self::load_mode_with_encoding(path, device, false, false, encoding)?;
-        model.strict_fp32 = strict;
-        Ok(model)
-    }
-
-    pub fn load(path: &Path, device: &Device, half: bool) -> Result<Self> {
-        Self::load_mode(path, device, half, false)
-    }
-    pub fn load_mode(path: &Path, device: &Device, half: bool, pure: bool) -> Result<Self> {
-        Self::load_mode_with_encoding(path, device, half, pure, Default::default())
-    }
-    pub fn load_mode_with_encoding(
-        path: &Path,
-        device: &Device,
-        half: bool,
-        pure: bool,
+    pub(crate) fn load(
+        w: &mut Weights,
         target_encoding: crate::scoring::TargetEncoding,
     ) -> Result<Self> {
-        let mut w = Weights::open(path, device, half || pure)?;
-        w.pure = pure;
         let num_layers = (0..32)
             .take_while(|i| {
                 w.contains(&format!(
@@ -738,23 +637,19 @@ impl PoseRanker {
             matches!(num_layers, 3 | 6),
             "unsupported PoseRanker layer count {num_layers}"
         );
-        let backbone = Backbone::load(&mut w, num_layers, 6.0)?;
+        let backbone = Backbone::load(w, num_layers, 6.0)?;
         let span = backbone.deep_residual.as_ref().map_or(0, |deep| deep.span);
         ensure!(
             (num_layers, span) == (3, 0) || (num_layers, span) == (6, 3),
             "unsupported PoseRanker deep residual span {span} for {num_layers} layers"
         );
         let m = Self {
-            half,
-            strict_fp32: false,
             target_encoding,
-            device: device.clone(),
-            pure,
             backbone,
             atomic: w.tensor("model.atom_encoder.atomic_num_emb.weight")?,
             ligand: w.tensor("model.atom_encoder.ligand_mask_emb.weight")?,
             edge: w.tensor("model.edge_encoder.bond_type_emb.weight")?,
-            output: Mlp::load(&mut w, "model.output.output_layer")?,
+            output: Mlp::load(w, "model.output.output_layer")?,
             num_layers,
         };
         let (a, b) = w.count();
@@ -762,54 +657,20 @@ impl PoseRanker {
             "Pose checkpoint ({} layers): loaded {a}/{b} tensors",
             m.num_layers
         );
-        w.finish()?;
         Ok(m)
     }
-    pub fn uses_half_storage(&self) -> bool {
-        self.pure
-    }
-    pub fn score(&self, g: &Graph) -> Tensor<2> {
-        self.score_uploaded(GpuGraph::upload_mode(g, &self.device, self.pure))
-    }
-    pub fn score_uploaded(&self, gg: GpuGraph) -> Tensor<2> {
-        let raw = self.raw_score_uploaded(gg);
+    pub(crate) fn score(&self, gg: GpuGraph) -> Tensor<2> {
+        let raw = self.raw_score(gg);
         if self.target_encoding.target_scale == 1.0 && self.target_encoding.target_offset == 0.0 {
             crate::scoring::softplus(raw)
         } else {
             crate::scoring::softplus(self.target_encoding.decode(raw))
         }
     }
-    /// Raw model output, matching official Docking_pose_ranker::forward.
-    /// Inference callers should use score(), which also applies Softplus.
-    pub fn raw_score(&self, g: &Graph) -> Tensor<2> {
-        self.raw_score_uploaded(GpuGraph::upload_mode(g, &self.device, self.pure))
-    }
-    pub fn raw_score_uploaded(&self, gg: GpuGraph) -> Tensor<2> {
-        if self.strict_fp32 {
-            crate::strict_matmul::with(|| self.raw_score_impl(gg))
-        } else {
-            self.raw_score_impl(gg)
-        }
-    }
-    fn raw_score_impl(&self, gg: GpuGraph) -> Tensor<2> {
-        let (x, v) = if self.pure && crate::fused::enabled() {
-            self.backbone.fused_forward(
-                &gg,
-                self.num_layers,
-                self.atomic.clone(),
-                self.ligand.clone(),
-                self.atomic.clone(),
-                self.atomic.clone(),
-                self.atomic.clone(),
-                self.edge.clone(),
-                self.edge.clone(),
-                3,
-            )
-        } else {
-            let x = embed(&self.atomic, gg.x.clone()) + embed(&self.ligand, gg.ligand_mask.clone());
-            let e = embed(&self.edge, gg.types.clone());
-            self.backbone.forward(x, e, &gg, self.num_layers)
-        };
+    pub(crate) fn raw_score(&self, gg: GpuGraph) -> Tensor<2> {
+        let x = embed(&self.atomic, gg.x.clone()) + embed(&self.ligand, gg.ligand_mask.clone());
+        let e = embed(&self.edge, gg.types.clone());
+        let (x, v) = self.backbone.forward(x, e, &gg, self.num_layers);
         let x = x.select(0, gg.ligand.clone());
         let v = norm(v.select(0, gg.ligand));
         let features = Tensor::cat(vec![x, v], 1);
@@ -818,77 +679,10 @@ impl PoseRanker {
         self.output.forward(Tensor::cat(vec![max, mean], 1))
     }
 }
-/// Fallible readback: allocation failures must reach the runtime's batch backoff.
+/// Fallible readback: allocation failures must reach the model's batch backoff.
 pub fn try_download<const D: usize>(x: Tensor<D>) -> Result<Vec<f32>> {
     Ok(x.try_into_data()?.convert::<f32>().try_to_vec::<f32>()?)
 }
 pub fn download<const D: usize>(x: Tensor<D>) -> Vec<f32> {
     x.into_data().convert::<f32>().try_to_vec::<f32>().unwrap()
-}
-pub fn download_points(x: Tensor<2>) -> Vec<Point> {
-    download(x)
-        .chunks_exact(3)
-        .map(|v| [v[0], v[1], v[2]])
-        .collect()
-}
-
-#[cfg(all(test, feature = "packed-weights"))]
-mod packed_tests {
-    use super::*;
-    use anyhow::Context;
-
-    #[test]
-    #[ignore = "requires model checkpoints in COSMOL_ASSETS/ckpt"]
-    fn default_weights_cover_device_layouts_and_conformation_head() -> Result<()> {
-        let root = std::path::PathBuf::from(
-            std::env::var_os("COSMOL_ASSETS")
-                .context("set COSMOL_ASSETS to a checkpoint and fixture directory")?,
-        )
-        .join("ckpt");
-        for name in ["Joint_all_v5.bpk", "Pose_ranker_v6.bpk"] {
-            let packed = crate::packed_weights::PackedWeights::read(&root.join(name))?;
-            let mut blocks = 0;
-            for (name, data) in &packed.tensors {
-                if let Some(prefix) = name.strip_suffix(":mma0") {
-                    blocks += 1;
-                    let original = data.as_slice::<half::f16>()?;
-                    for k in [8, 16] {
-                        let mut values: Vec<_> = original.iter().map(|v| v.to_f32()).collect();
-                        let mut prefix_values = values[..crate::fused::packed::DW].to_vec();
-                        crate::fused::native::pack_interaction(&mut prefix_values, k);
-                        crate::fused::native::pack_values(&mut values, k);
-                        assert_eq!(prefix_values, values[..crate::fused::packed::DW]);
-                        let expected: Vec<_> =
-                            values.into_iter().map(half::f16::from_f32).collect();
-                        let actual = packed.get(&format!("{prefix}:mma{k}"))?;
-                        assert_eq!(actual.as_slice::<half::f16>()?, expected);
-                    }
-                }
-            }
-            assert!(blocks > 0, "missing portable fused weights");
-            // A prepared interaction uploads exactly the used prefix and still
-            // reports the logical checkpoint tensors folded into that buffer.
-            let mut w = Weights::open(&root.join(name), &Device::flex(), true)?;
-            w.pure = true;
-            let layer = "model.representation.interactions.0";
-            let prefix = crate::fused::packed::load_interaction(&mut w, layer)?;
-            assert_eq!(prefix.dims(), [crate::fused::packed::DW]);
-            assert_eq!(w.count().0, 19);
-            let data = prefix.into_data();
-            let full = packed.get(&format!("fused:{layer}:mma0"))?;
-            assert_eq!(
-                data.as_slice::<half::f16>()?,
-                &full.as_slice::<half::f16>()?[..crate::fused::packed::DW]
-            );
-        }
-        // Device::flex uses the non-MMA layout without requiring a GPU.
-        let device = Device::flex();
-        let joint_path = root.join("Joint_all_v5.bpk");
-        let mut joint = JointModel::load_mode(&joint_path, &device, true, true)?;
-        joint.enable_conformations(&joint_path, true)?;
-        assert!(joint.conf.is_some());
-        let ranker = PoseRanker::load_mode(&root.join("Pose_ranker_v6.bpk"), &device, true, true)?;
-        assert_eq!(ranker.num_layers, 6);
-        Ok(())
-    }
 }

@@ -1,0 +1,29 @@
+use anyhow::Result;
+use cosmol_dock_utils::{DockingTask, PocketMode, prepare_tasks};
+use std::{path::Path, sync::Arc};
+
+#[test]
+fn stage_shared_resources_before_batching() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/data");
+    let tasks = ["first", "second"].map(|name| DockingTask {
+        complex_name: Some(name.into()),
+        protein_path: "6fe5_protein.pdb".into(),
+        ligand_description: "6fe5_ligand.sdf".into(),
+        pocket_description: None,
+    });
+    for mode in [PocketMode::Blind, PocketMode::LigandCenter] {
+        let jobs = prepare_tasks(&root, &tasks, mode)?;
+        assert!(Arc::ptr_eq(&jobs[0].protein, &jobs[1].protein));
+        assert!(Arc::ptr_eq(&jobs[0].ligand, &jobs[1].ligand));
+        assert!(jobs[0].ligand.has_prior());
+        assert_eq!(
+            jobs[0].pocket_center.is_none(),
+            matches!(mode, PocketMode::Blind)
+        );
+        assert_eq!(
+            jobs[0].protein.backbone_edges().is_some(),
+            matches!(mode, PocketMode::Blind)
+        );
+    }
+    Ok(())
+}

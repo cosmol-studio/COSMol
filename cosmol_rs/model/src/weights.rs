@@ -1,111 +1,95 @@
 use anyhow::{Context, Result, ensure};
-use burn::tensor::{Device, FloatDType, Tensor, TensorData};
+use burn::tensor::{DType, Device, Tensor, TensorData};
 use half::{f16, slice::HalfFloatSliceExt};
-use pytorch_reader::{DType, PytorchReader};
-use std::{collections::HashSet, path::Path};
+use pytorch_reader::PytorchReader;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
-/// Convert host weights once and upload their final storage type. This preserves
-/// IEEE round-to-nearest FP16 while avoiding staging FP32 weights on the GPU.
-pub(crate) fn upload<const D: usize>(
-    values: Vec<f32>,
-    shape: Vec<usize>,
-    device: &Device,
-    half: bool,
-) -> Tensor<D> {
-    static GPU_CAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if half
-        && *GPU_CAST.get_or_init(|| std::env::var("COSMOL_GPU_WEIGHT_CAST").as_deref() == Ok("1"))
-    {
-        return Tensor::<D>::from_data(TensorData::new(values, shape), device)
-            .cast(FloatDType::F16);
-    }
-    if half {
+/// Parameters produced by [`prepare_joint`] or [`prepare_ranker`], including
+/// FP32 host coefficients. Preserve names, dtypes, shapes and data together.
+/// Grouped projections and matrix layouts differ from the raw checkpoint.
+pub type NamedTensors = HashMap<String, TensorData>;
+
+/// A model component can be initialized from a checkpoint or prepared tensors.
+/// The latter must match the model precision and the selected interaction layout.
+pub(crate) enum WeightSource<C> {
+    Checkpoint(C),
+    Prepared(NamedTensors),
+}
+
+pub(crate) fn host_data(values: Vec<f32>, shape: Vec<usize>, fp16: bool) -> TensorData {
+    if fp16 {
         let mut converted = vec![f16::ZERO; values.len()];
         converted.convert_from_f32_slice(&values);
-        Tensor::from_data(
-            TensorData::new(converted, shape),
-            (device, burn::tensor::DType::F16),
-        )
+        TensorData::new(converted, shape)
     } else {
-        Tensor::from_data(TensorData::new(values, shape), device)
+        TensorData::new(values, shape)
     }
 }
 
 pub struct Weights {
-    reader: Option<PytorchReader>,
-    #[cfg(feature = "packed-weights")]
-    packed: Option<crate::packed_weights::PackedWeights>,
+    reader: WeightSource<PytorchReader>,
     used: HashSet<String>,
     pub device: Device,
-    pub half: bool,
-    pub pure: bool,
+    pub fp16: bool,
+    pub(crate) mma_k: usize,
+    output: Option<NamedTensors>,
 }
+
 impl Weights {
-    pub fn open(path: &Path, device: &Device, half: bool) -> Result<Self> {
-        #[cfg(feature = "packed-weights")]
-        if path.extension().is_some_and(|s| s == "bpk") {
-            let mut packed = crate::packed_weights::PackedWeights::read(path)?;
-            if std::env::var("COSMOL_WEIGHT_STAGING").as_deref() == Ok("1") {
-                device.staging(packed.tensors.values_mut());
+    pub fn open(path: &Path, device: &Device, fp16: bool) -> Result<Self> {
+        Self::from_source(WeightSource::Checkpoint(path), device, fp16)
+    }
+
+    pub(crate) fn from_source(
+        source: WeightSource<&Path>,
+        device: &Device,
+        fp16: bool,
+    ) -> Result<Self> {
+        let reader = match source {
+            WeightSource::Checkpoint(path) => {
+                WeightSource::Checkpoint(PytorchReader::with_top_level_key(path, "state_dict")?)
             }
-            return Ok(Self {
-                reader: None,
-                packed: Some(packed),
-                used: HashSet::new(),
-                device: device.clone(),
-                half,
-                pure: false,
-            });
-        }
-        let reader = PytorchReader::with_top_level_key(path, "state_dict")?;
-        #[cfg(feature = "packed-weights")]
-        let packed = std::env::var_os("COSMOL_EXPORT_WEIGHTS").map(|directory| {
-            let output = std::path::PathBuf::from(directory)
-                .join(path.file_name().unwrap())
-                .with_extension("bpk");
-            crate::packed_weights::PackedWeights::recording(
-                reader.keys().into_iter().collect(),
-                output,
-            )
-        });
+            WeightSource::Prepared(data) => WeightSource::Prepared(data),
+        };
+        let mma_k = if fp16 && crate::fused::enabled() {
+            crate::fused::native::device_k(device)
+        } else {
+            0
+        };
         Ok(Self {
-            reader: Some(reader),
-            #[cfg(feature = "packed-weights")]
-            packed,
+            reader,
             used: HashSet::new(),
             device: device.clone(),
-            half,
-            pure: false,
+            fp16,
+            mma_k,
+            output: None,
         })
     }
-    pub fn values(&mut self, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
-        let (values, shape) = self.raw_values(name)?;
-        #[cfg(feature = "packed-weights")]
-        if self.reader.is_some() {
-            if let Some(packed) = &mut self.packed {
-                packed.tensors.insert(
-                    name.to_owned(),
-                    TensorData::new(values.clone(), shape.clone()),
-                );
-            }
-        }
-        Ok((values, shape))
+
+    pub(crate) fn is_prepared(&self) -> bool {
+        matches!(self.reader, WeightSource::Prepared(_))
     }
-    pub(crate) fn raw_values(&mut self, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
-        #[cfg(feature = "packed-weights")]
-        if self.reader.is_none() {
-            let data = self.packed.as_ref().unwrap().get(name)?;
-            let values = data.as_slice::<f32>()?.to_vec();
-            self.used.insert(name.to_owned());
-            return Ok((values, data.shape().to_vec()));
-        }
-        let t = self
-            .reader
-            .as_ref()
-            .unwrap()
+
+    pub fn values(&mut self, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
+        let WeightSource::Checkpoint(reader) = &self.reader else {
+            let data = self.prepared(name, DType::F32)?;
+            return Ok((
+                data.as_slice::<f32>()
+                    .map_err(|e| anyhow::anyhow!("{name}: {e:?}"))?
+                    .to_vec(),
+                data.shape().to_vec(),
+            ));
+        };
+        let t = reader
             .get(name)
             .with_context(|| format!("checkpoint missing {name}"))?;
-        ensure!(t.dtype() == DType::F32, "{name}: expected f32 checkpoint");
+        ensure!(
+            t.dtype() == pytorch_reader::DType::F32,
+            "{name}: expected f32 checkpoint"
+        );
         let shape = t.shape().to_vec();
         let bytes = t.read()?;
         let values = bytes
@@ -119,144 +103,120 @@ impl Weights {
         self.used.insert(name.to_owned());
         Ok((values, shape))
     }
-    pub fn tensor<const D: usize>(&mut self, name: &str) -> Result<Tensor<D>> {
-        #[cfg(feature = "packed-weights")]
-        if self.reader.is_none() {
-            self.used.insert(name.to_owned());
-            return self.prepared_tensor(name);
-        }
-        let (v, mut shape) = self.raw_values(name)?;
-        if shape.is_empty() {
-            shape.push(1);
-        }
-        ensure!(shape.len() == D, "{name}: unexpected rank {:?}", shape);
-        self.named_upload(name, v, shape)
+
+    fn prepared(&mut self, name: &str, dtype: DType) -> Result<TensorData> {
+        let WeightSource::Prepared(data) = &mut self.reader else {
+            anyhow::bail!("expected prepared weights")
+        };
+        // Consume the buffer so owned tensors do not need another host copy.
+        let t = data
+            .remove(name)
+            .with_context(|| format!("missing prepared tensor {name}"))?;
+        ensure!(
+            t.dtype() == dtype,
+            "{name}: expected {dtype:?}, found {:?}",
+            t.dtype()
+        );
+        ensure!(t.shape().iter().all(|&d| d > 0), "{name}: empty tensor");
+        self.used.insert(name.to_owned());
+        Ok(t)
     }
-    pub(crate) fn named_upload<const D: usize>(
+
+    pub(crate) fn upload<const D: usize>(
         &mut self,
         name: &str,
-        values: Vec<f32>,
-        shape: Vec<usize>,
+        data: TensorData,
     ) -> Result<Tensor<D>> {
-        #[cfg(not(feature = "packed-weights"))]
-        let _ = name;
-        #[cfg(feature = "packed-weights")]
-        if let Some(packed) = &mut self.packed {
-            ensure!(self.pure, "prepared weights require pure FP16");
-            let mut converted = vec![f16::ZERO; values.len()];
-            converted.convert_from_f32_slice(&values);
-            let data = TensorData::new(converted, shape);
-            packed.tensors.insert(name.to_owned(), data.clone());
-            return Ok(Tensor::from_data(
-                data,
-                (&self.device, burn::tensor::DType::F16),
-            ));
+        ensure!(data.shape().len() == D, "{name}: unexpected tensor rank");
+        if let Some(output) = &mut self.output {
+            ensure!(
+                output.insert(name.to_owned(), data.clone()).is_none(),
+                "duplicate tensor {name}"
+            );
         }
-        Ok(upload(values, shape, &self.device, self.pure))
+        let dtype = data.dtype();
+        Ok(Tensor::from_data(data, (&self.device, dtype)))
     }
-    #[cfg(feature = "packed-weights")]
-    pub(crate) fn prepared_tensor<const D: usize>(&self, name: &str) -> Result<Tensor<D>> {
-        ensure!(self.pure, "prepared weights require pure FP16");
-        let data = self.packed.as_ref().unwrap().get(name)?;
+
+    pub fn tensor<const D: usize>(&mut self, name: &str) -> Result<Tensor<D>> {
+        let data = if self.is_prepared() {
+            self.prepared(name, if self.fp16 { DType::F16 } else { DType::F32 })?
+        } else {
+            let (v, mut shape) = self.values(name)?;
+            if shape.is_empty() {
+                shape.push(1);
+            }
+            host_data(v, shape, self.fp16)
+        };
+        self.upload(name, data)
+    }
+
+    pub(crate) fn coefficients(&mut self, name: &str) -> Result<(Vec<f32>, Vec<usize>)> {
+        let (v, s) = self.values(name)?;
         ensure!(
-            data.shape().len() == D && data.dtype() == burn::tensor::DType::F16,
-            "invalid prepared tensor {name}"
+            v.iter().all(|x| x.is_finite()),
+            "{name}: nonfinite coefficient"
         );
-        Ok(Tensor::from_data(
-            data,
-            (&self.device, burn::tensor::DType::F16),
-        ))
-    }
-    #[cfg(feature = "packed-weights")]
-    pub(crate) fn prepared_prefix(&self, name: &str, len: usize) -> Result<Tensor<1>> {
-        let data = self.packed.as_ref().unwrap().get(name)?;
-        let values = data.as_slice::<f16>()?;
-        ensure!(
-            data.shape().len() == 1 && values.len() >= len,
-            "invalid packed prefix {name}"
-        );
-        Ok(Tensor::from_data(
-            TensorData::new(values[..len].to_vec(), [len]),
-            (&self.device, burn::tensor::DType::F16),
-        ))
-    }
-    pub fn finish(self) -> Result<()> {
-        #[cfg(feature = "packed-weights")]
-        if let Some(packed) = self.packed {
-            packed.finish(self.pure)?;
+        if let Some(output) = &mut self.output {
+            output.insert(name.to_owned(), TensorData::new(v.clone(), [v.len()]));
         }
-        Ok(())
+        Ok((v, s))
     }
-    #[cfg(feature = "packed-weights")]
-    pub(crate) fn is_prepared(&self) -> bool {
-        self.reader.is_none()
-    }
-    #[cfg(feature = "packed-weights")]
-    pub(crate) fn is_recording(&self) -> bool {
-        self.packed.as_ref().is_some_and(|p| p.output.is_some())
-    }
-    /// Export alternative device layouts without uploading unused tensors.
-    #[cfg(feature = "packed-weights")]
-    pub(crate) fn record_fp16(
-        &mut self,
-        name: String,
-        values: &[f32],
-        shape: Vec<usize>,
-    ) -> Result<()> {
-        ensure!(
-            self.pure && self.is_recording(),
-            "FP16 export is not active"
-        );
-        let mut converted = vec![f16::ZERO; values.len()];
-        converted.convert_from_f32_slice(values);
-        self.packed
-            .as_mut()
-            .unwrap()
-            .tensors
-            .insert(name, TensorData::new(converted, shape));
-        Ok(())
-    }
+
     pub fn scalar(&mut self, name: &str) -> Result<f32> {
-        let (v, _) = self.values(name)?;
+        let (v, _) = self.coefficients(name)?;
         ensure!(v.len() == 1, "{name}: not scalar");
         Ok(v[0])
     }
+
     pub fn contains(&self, name: &str) -> bool {
-        #[cfg(feature = "packed-weights")]
-        if self.reader.is_none() {
-            return self.packed.as_ref().unwrap().names.contains(name);
-        }
-        self.reader.as_ref().unwrap().get(name).is_some()
-    }
-    /// Count logical checkpoint tensors even when a packed block supplies them.
-    pub(crate) fn mark_linear_used(&mut self, prefixes: &[&str]) {
-        for prefix in prefixes {
-            self.used.insert(format!("{prefix}.weight"));
-            if self.contains(&format!("{prefix}.bias")) {
-                self.used.insert(format!("{prefix}.bias"));
-            }
+        match &self.reader {
+            WeightSource::Checkpoint(reader) => reader.get(name).is_some(),
+            WeightSource::Prepared(data) => data.contains_key(name),
         }
     }
     pub fn count(&self) -> (usize, usize) {
-        #[cfg(feature = "packed-weights")]
-        if self.reader.is_none() {
-            return (self.used.len(), self.packed.as_ref().unwrap().names.len());
-        }
-        (
-            self.used.len(),
-            self.reader.as_ref().unwrap().tensors().len(),
-        )
+        let total = match &self.reader {
+            WeightSource::Checkpoint(reader) => reader.tensors().len(),
+            WeightSource::Prepared(data) => data.len() + self.used.len(),
+        };
+        (self.used.len(), total)
     }
+}
+
+/// Prepare a Joint checkpoint on a host device (e.g. `Device::flex()` with
+/// Burn's `flex` feature). Use K=0 for the unfused layout.
+/// K=8 and K=16 select the corresponding FP16 matrix instruction layout.
+pub fn prepare_joint(
+    path: &Path,
+    device: &Device,
+    precision: crate::Precision,
+    mma_k: usize,
+) -> Result<NamedTensors> {
+    ensure!(
+        matches!(mma_k, 0 | 8 | 16) && (mma_k == 0 || precision.is_fp16()),
+        "expected K=0 or FP16 with K=8/16"
+    );
+    let mut w = Weights::open(path, device, precision.is_fp16())?;
+    w.mma_k = mma_k;
+    w.output = Some(HashMap::new());
+    crate::network::JointModel::load(&mut w)?;
+    Ok(w.output.unwrap())
+}
+
+/// Prepare the FP32 ranking parameters using the same transforms as checkpoint loading.
+pub fn prepare_ranker(path: &Path, device: &Device) -> Result<NamedTensors> {
+    let mut w = Weights::open(path, device, false)?;
+    w.output = Some(HashMap::new());
+    crate::network::PoseRanker::load(&mut w, Default::default())?;
+    Ok(w.output.unwrap())
 }
 
 #[derive(Clone)]
 pub struct Linear {
     weight: Tensor<2>,
-    bias_half: Option<Tensor<1>>,
+    bias: Option<Tensor<1>>,
     bias_broadcast: Option<Tensor<2>>,
-    bias_half_broadcast: Option<Tensor<2>>,
-    half: bool,
-    pure: bool,
 }
 impl Linear {
     pub fn load(w: &mut Weights, prefix: &str) -> Result<Self> {
@@ -265,104 +225,75 @@ impl Linear {
     /// Pack projections sharing an input into one GEMM, once at load time.
     pub fn packed(w: &mut Weights, prefixes: &[&str]) -> Result<Self> {
         ensure!(!prefixes.is_empty(), "empty packed projection");
-        let key = format!("linear:{}", prefixes.join("+"));
-        #[cfg(feature = "packed-weights")]
-        if w.reader.is_none() {
-            w.mark_linear_used(prefixes);
-            let weight = w
-                .prepared_tensor::<2>(&format!("{key}.weight"))?
-                .transpose();
-            let bias_half = if w.contains(&format!("{}.bias", prefixes[0])) {
-                Some(w.prepared_tensor::<1>(&format!("{key}.bias"))?)
-            } else {
-                None
-            };
-            let bias_half_broadcast = bias_half.as_ref().map(|b| b.clone().unsqueeze());
-            return Ok(Self {
-                weight,
-                bias_half,
-                bias_broadcast: None,
-                bias_half_broadcast,
-                half: w.half,
-                pure: w.pure,
-            });
-        }
-        let mut weights = Vec::new();
-        let mut biases = Vec::new();
-        let mut inputs = 0;
-        let mut outputs = 0;
-        let mut has_bias = None;
-        for prefix in prefixes {
-            let (v, s) = w.raw_values(&format!("{prefix}.weight"))?;
-            ensure!(
-                s.len() == 2 && (inputs == 0 || inputs == s[1]),
-                "incompatible packed projection {prefix}"
-            );
-            inputs = s[1];
-            outputs += s[0];
-            weights.extend(v);
-            let bn = format!("{prefix}.bias");
-            let present = w.contains(&bn);
-            ensure!(
-                has_bias.is_none_or(|b| b == present),
-                "inconsistent packed biases"
-            );
-            has_bias = Some(present);
-            if present {
-                let (b, shape) = w.raw_values(&bn)?;
-                ensure!(shape == [s[0]], "invalid bias {bn}");
-                biases.extend(b);
+
+        // A grouped projection is identified by its first weight and bias.
+        let weight_name = format!("{}.weight", prefixes[0]);
+        let bias_name = format!("{}.bias", prefixes[0]);
+        let (weight, bias) = if w.is_prepared() {
+            let weight = w.tensor::<2>(&weight_name)?;
+            let bias = w
+                .contains(&bias_name)
+                .then(|| w.tensor::<1>(&bias_name))
+                .transpose()?;
+            if let Some(bias) = &bias {
+                ensure!(
+                    weight.dims()[0] == bias.dims()[0],
+                    "invalid bias {bias_name}"
+                );
             }
-        }
-        let mut weight = w
-            .named_upload::<2>(&format!("{key}.weight"), weights, vec![outputs, inputs])?
-            .transpose();
-        if w.half && !w.pure {
-            weight = weight.cast(FloatDType::F16);
-        }
-        let bias: Option<Tensor<1>> = if has_bias == Some(true) {
-            Some(w.named_upload(&format!("{key}.bias"), biases, vec![outputs])?)
+            (weight, bias)
         } else {
-            None
-        };
-        let bias_half = if w.half {
-            bias.as_ref().map(|b| {
-                if w.pure {
-                    b.clone()
-                } else {
-                    b.clone().cast(FloatDType::F16)
+            let mut weights = Vec::new();
+            let mut biases = Vec::new();
+            let mut inputs = 0;
+            let mut outputs = 0;
+            let mut has_bias = None;
+            for prefix in prefixes {
+                let (v, s) = w.values(&format!("{prefix}.weight"))?;
+                ensure!(
+                    s.len() == 2 && (inputs == 0 || inputs == s[1]),
+                    "incompatible packed projection {prefix}"
+                );
+                inputs = s[1];
+                outputs += s[0];
+                weights.extend(v);
+                let bn = format!("{prefix}.bias");
+                let present = w.contains(&bn);
+                ensure!(
+                    has_bias.is_none_or(|b| b == present),
+                    "inconsistent packed biases"
+                );
+                has_bias = Some(present);
+                if present {
+                    let (b, shape) = w.values(&bn)?;
+                    ensure!(shape == [s[0]], "invalid bias {bn}");
+                    biases.extend(b);
                 }
-            })
-        } else {
-            None
+            }
+
+            let weight = w.upload::<2>(
+                &weight_name,
+                host_data(weights, vec![outputs, inputs], w.fp16),
+            )?;
+            let bias = has_bias
+                .unwrap_or(false)
+                .then(|| w.upload::<1>(&bias_name, host_data(biases, vec![outputs], w.fp16)))
+                .transpose()?;
+            (weight, bias)
         };
-        let bias_broadcast = if w.pure {
-            None
-        } else {
-            bias.as_ref().map(|b| b.clone().unsqueeze())
-        };
-        let bias_half_broadcast = bias_half.as_ref().map(|b| b.clone().unsqueeze());
+        let weight = weight.transpose();
+        let bias_broadcast = bias.as_ref().map(|b| b.clone().unsqueeze());
         Ok(Self {
             weight,
-            bias_half,
+            bias,
             bias_broadcast,
-            bias_half_broadcast,
-            half: w.half,
-            pure: w.pure,
         })
     }
     pub fn forward(&self, x: Tensor<2>) -> Tensor<2> {
-        if self.pure {
-            return self.stored_half(x);
-        }
-        let mut x = if self.half {
-            x.cast(FloatDType::F16)
-                .matmul(self.weight.clone())
-                .cast(FloatDType::F32)
-        } else if crate::strict_matmul::enabled() {
-            crate::strict_matmul::matmul(x, self.weight.clone())
-        } else {
+        let mut x = if self.weight.dtype() == burn::tensor::DType::F16 {
             x.matmul(self.weight.clone())
+        } else {
+            crate::strict_matmul::matmul(x, self.weight.clone())
         };
         if let Some(b) = &self.bias_broadcast {
             x = x + b.clone();
@@ -374,33 +305,15 @@ impl Linear {
         self.forward(x.reshape([n * c, d]))
             .reshape([n, c, self.weight.dims()[1]])
     }
-    fn stored_half(&self, x: Tensor<2>) -> Tensor<2> {
-        debug_assert_eq!(x.dtype(), burn::tensor::DType::F16);
-        let mut y = x.matmul(self.weight.clone());
-        if let Some(b) = &self.bias_half_broadcast {
-            y = y + b.clone();
-        }
-        y
-    }
+
     pub(crate) fn matrix(&self) -> Tensor<2> {
         self.weight.clone()
     }
     pub(crate) fn parameters(&self) -> (Tensor<2>, Tensor<1>) {
         (
             self.weight.clone(),
-            self.bias_half
-                .as_ref()
-                .expect("fused biased linear")
-                .clone(),
+            self.bias.as_ref().expect("fused biased linear").clone(),
         )
-    }
-    pub fn fast(&self, x: Tensor<2>) -> Tensor<2> {
-        self.forward(x)
-    }
-    pub fn vector_fast(&self, x: Tensor<3>) -> Tensor<3> {
-        let [n, c, d] = x.dims();
-        self.fast(x.reshape([n * c, d]))
-            .reshape([n, c, self.weight.dims()[1]])
     }
 }
 pub struct Mlp {
@@ -435,9 +348,99 @@ impl Mlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burn::tensor::FloatDType;
+
+    #[test]
+    #[ignore = "requires COSMOL_ASSETS with Joint and PoseRanker checkpoints"]
+    fn prepared_checkpoints_round_trip_on_cpu() -> Result<()> {
+        use crate::{
+            Precision,
+            network::{JointModel, PoseRanker},
+        };
+        let root = std::path::PathBuf::from(std::env::var("COSMOL_ASSETS")?).join("ckpt");
+        let device = Device::flex();
+        for (precision, k) in [
+            (Precision::Fp32, 0),
+            (Precision::Fp16, 0),
+            (Precision::Fp16, 8),
+            (Precision::Fp16, 16),
+        ] {
+            let data = prepare_joint(&root.join("Joint_all_v6.2.ckpt"), &device, precision, k)?;
+            let mut w =
+                Weights::from_source(WeightSource::Prepared(data), &device, precision.is_fp16())?;
+            w.mma_k = k;
+            JointModel::load(&mut w)?;
+            let (used, total) = w.count();
+            assert_eq!(used, total);
+        }
+        let data = prepare_ranker(&root.join("Pose_ranker_v6.ckpt"), &device)?;
+        let mut w = Weights::from_source(WeightSource::Prepared(data), &device, false)?;
+        PoseRanker::load(&mut w, Default::default())?;
+        let (used, total) = w.count();
+        assert_eq!(used, total);
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_tensor_checks() -> Result<()> {
+        let mut w = Weights::from_source(
+            WeightSource::Prepared(HashMap::from([
+                ("matrix".into(), TensorData::new(vec![1f32, 2.], [1, 2])),
+                ("bias".into(), TensorData::new(vec![f16::ZERO], [1])),
+                ("bad".into(), TensorData::new(vec![f32::NAN], [1])),
+            ])),
+            &Device::flex(),
+            false,
+        )?;
+        assert!(w.tensor::<1>("missing").is_err());
+        assert!(w.tensor::<1>("bias").is_err());
+        assert!(w.tensor::<1>("matrix").is_err());
+        assert!(w.scalar("bad").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn packed_interactions_require_the_requested_layout() -> Result<()> {
+        use crate::fused::packed::{DW, load_interaction};
+        let data = HashMap::from([
+            (
+                "layer.interaction.k8".into(),
+                TensorData::new(vec![f16::ZERO; DW], [DW]),
+            ),
+            (
+                "layer.interaction.k16".into(),
+                TensorData::new(vec![f16::ZERO], [1]),
+            ),
+        ]);
+        let mut w = Weights::from_source(WeightSource::Prepared(data), &Device::flex(), true)?;
+        w.mma_k = 16;
+        assert!(load_interaction(&mut w, "layer").is_err());
+        assert!(load_interaction(&mut w, "other").is_err());
+        w.mma_k = 8;
+        assert_eq!(load_interaction(&mut w, "layer")?.dims(), [DW]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_source_is_rejected_before_gpu_initialization() {
+        assert!(crate::COSMol::from_weights(NamedTensors::new(), None, 0).is_err());
+        let invalid = crate::scoring::TargetEncoding {
+            target_scale: 0.,
+            target_offset: 0.,
+        };
+        assert!(
+            crate::COSMol::from_weights_with_encoding(NamedTensors::new(), None, invalid, 0)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("target encoding")
+        );
+    }
+
     #[test]
     #[ignore = "requires CUDA; COSMOL_GPU defaults to 1"]
     fn fp16_host_upload_matches_device_cast() {
+        crate::allow_compilation();
         crate::initialize();
         let gpu: usize = std::env::var("COSMOL_GPU")
             .unwrap_or("1".into())
@@ -466,7 +469,8 @@ mod tests {
             Tensor::<1>::from_data(TensorData::new(values.clone(), [n]), &device)
                 .cast(FloatDType::F16),
         );
-        let uploaded = upload::<1>(values, vec![n], &device, true);
+        let uploaded =
+            Tensor::<1>::from_data(host_data(values, vec![n], true), (&device, DType::F16));
         assert_eq!(uploaded.dtype(), burn::tensor::DType::F16);
         let actual = crate::network::download(uploaded);
         assert_eq!(

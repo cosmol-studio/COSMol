@@ -23,8 +23,37 @@ fn prepare_wire_and_export_without_model_dependency() -> Result<()> {
     assert!(inputs.iter().all(|i| i.pocket_center.is_none()));
     assert!(prepare_tasks(&root, &tasks, PocketMode::LigandCenter).is_err());
     assert!(prepare_tasks(&root, &tasks, PocketMode::Reference).is_err());
+    fs::write(
+        root.join("pockets.csv"),
+        "complex_name,protein_path,ligand_description,pocket_description\n\
+         xyz,protein.pdb,CCO,\"[-1.5, 0, 2e1]\"\n\
+         file,protein.pdb,CCO,protein.pdb\n",
+    )?;
+    let mut pockets = input::read_tasks(&root.join("pockets.csv"))?;
+    let prepared = prepare_tasks(&root, &pockets, PocketMode::Reference)?;
+    assert_eq!(prepared[0].pocket_center, Some([-1.5, 0., 20.]));
+    assert!(prepared[1].pocket_center.is_some());
+    for invalid in [
+        "[1,2]",
+        "[1,2,3,4]",
+        "[1,true,3]",
+        "[1,NaN,3]",
+        "[1,2,1e40]",
+    ] {
+        pockets[0].pocket_description = Some(invalid.into());
+        assert!(prepare_tasks(&root, &pockets, PocketMode::Reference).is_err());
+    }
     PreparedBatch::new(&inputs).write(&root.join("batch.csm"))?;
     let restored = input::read_prepared(&root.join("batch.csm"))?;
+    assert!(restored[0].ligand.has_prior());
+    assert!(Arc::ptr_eq(&restored[0].ligand, &restored[1].ligand));
+    fs::write(root.join("old.csm"), b"COSMOL\x01")?;
+    assert!(
+        input::read_prepared(&root.join("old.csm"))
+            .unwrap_err()
+            .to_string()
+            .contains("regenerate")
+    );
     assert!(Arc::ptr_eq(&restored[0].protein, &restored[1].protein));
     let results: Vec<_> = restored
         .iter()

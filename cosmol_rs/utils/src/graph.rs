@@ -160,6 +160,7 @@ impl<'a> SpatialIndex<'a> {
         found
     }
 }
+#[cfg(feature = "validation")]
 pub fn docking(
     ligand: &AtomGraph,
     protein: &AtomGraph,
@@ -169,6 +170,7 @@ pub fn docking(
 ) -> Graph {
     docking_with_limit(ligand, protein, index, positions, cutoff, 9999)
 }
+#[cfg(feature = "validation")]
 pub fn docking_with_limit(
     ligand: &AtomGraph,
     protein: &AtomGraph,
@@ -252,11 +254,17 @@ pub fn backbone(protein: &Protein, cutoff: f32) -> Graph {
             edges.push((j, i, 0));
         }
     }
-    let mut g = Graph {
+    let mut g = backbone_nodes(protein);
+    g.finish(edges, &[]);
+    g
+}
+
+pub(crate) fn backbone_nodes(protein: &Protein) -> Graph {
+    Graph {
         elements: protein.backbone_atom_types.clone(),
-        positions: pos.clone(),
+        positions: protein.backbone_positions.clone(),
         chirality: protein.backbone_residue_types.clone(),
-        ligand_mask: vec![0; pos.len()],
+        ligand_mask: vec![0; protein.backbone_positions.len()],
         ligand_indices: protein
             .backbone_atom_types
             .iter()
@@ -264,9 +272,7 @@ pub fn backbone(protein: &Protein, cutoff: f32) -> Graph {
             .filter_map(|(i, &t)| (t == 4).then_some(i as i32))
             .collect(),
         ..Default::default()
-    };
-    g.finish(edges, &[]);
-    g
+    }
 }
 pub fn rank_centers(
     protein: &AtomGraph,
@@ -299,6 +305,7 @@ pub fn rank_centers(
 }
 
 /// Full explicit-H ligand graph used by the free conformation task.
+#[cfg(feature = "validation")]
 pub fn conformation(atoms: &AtomGraph, positions: &[Point], radius: f32) -> Graph {
     let n = atoms.elements.len();
     let mut graph = Graph {

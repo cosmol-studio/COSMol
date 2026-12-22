@@ -62,7 +62,7 @@ def run_task(task, args, device, precision):
     data = (ligand_data, protein_data)
 
     if use_pocket:
-        pocket_pos = get_pocket_center(task["pocket_description"])
+        pocket_pos = get_pocket_center(task["pocket_description"], args.get("input_dir"))
 
     result = pred_confs(
         data,
@@ -142,7 +142,10 @@ if __name__ == "__main__":
     parser.add_argument("--complex_name", type=str, default=None)
     parser.add_argument("--protein_path", type=str, default=None)
     parser.add_argument("--ligand_description", type=str, default=None)
-    parser.add_argument("--pocket_description", type=str, default=None)
+    parser.add_argument(
+        "--pocket_description",
+        help="With --use_pocket, supply a PDB/SDF/MOL2 file or '[x,y,z]' in angstroms.",
+    )
     parser.add_argument("--input_dir", type=str, default=None)
     parser.add_argument("--out_dir", type=str, default=None)
 
@@ -212,11 +215,6 @@ if __name__ == "__main__":
             task["protein_path"] = os.path.join(base_dir, task["protein_path"])
             if Path(task["ligand_description"]).suffix.lower() in (".sdf", ".mol2", ".mol"):
                 task["ligand_description"] = os.path.join(base_dir, task["ligand_description"])
-            task["pocket_description"] = (
-                os.path.join(base_dir, task["pocket_description"])
-                if task["pocket_description"]
-                else None
-            )
 
     precision = torch.float16 if args.precision == "float16" else torch.float32
     print(f"Docking precision: {precision}; pose ranking: float32 (TF32 disabled)")

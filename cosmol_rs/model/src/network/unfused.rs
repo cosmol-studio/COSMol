@@ -101,10 +101,10 @@ impl Interaction {
             return self.dyt.apply(x, xv);
         }
         let (qkv, qkvv) = (
-            self.qkv.fast(x.clone()),
-            self.qkv_vector.vector_fast(xv.clone()),
+            self.qkv.forward(x.clone()),
+            self.qkv_vector.vector(xv.clone()),
         );
-        let edge = self.edge_value_projection.fast(edge);
+        let edge = self.edge_value_projection.forward(edge);
         let att = if x.dtype() == burn::tensor::DType::F16 {
             kernels::attention_packed(
                 qkv.clone(),
@@ -126,8 +126,8 @@ impl Interaction {
                 g.dst.clone(),
             )
         };
-        let h = silu(self.encoder.fast(att));
-        let fd = self.filter_direction.fast(h);
+        let h = silu(self.encoder.forward(att));
+        let fd = self.filter_direction.forward(h);
         if x.dtype() == burn::tensor::DType::F16 {
             return kernels::aggregate_dyt(
                 x,

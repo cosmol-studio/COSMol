@@ -8,11 +8,8 @@ rust-version.workspace = true
 include = ["Cargo.toml", "README.md", "src/**/*.rs", "tests/**/*.rs", "examples/**/*.rs"]
 
 [features]
-default = ["packed-weights"]
 validation = []
 cuda-cpp = ["cubecl/cuda-cpp"]
-packed-weights = ["dep:burn-pack", "dep:bytes"]
-embedded-weights = ["packed-weights"]
 
 [dependencies]
 anyhow.workspace = true
@@ -33,5 +30,7 @@ rayon.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 half = { version = "2", default-features = false }
-burn-pack = { version = "=0.22.1", optional = true }
-bytes = { version = "1", optional = true }
+
+[dev-dependencies]
+burn = { workspace = true, features = ["flex"] }
+cosmol-dock-utils = { path = "../utils", features = ["validation"] }

@@ -1,16 +1,19 @@
 //! CPU-only chemical preprocessing and serializable molecular inputs.
 #![doc = include_str!("../README.md")]
 pub mod chemistry;
+#[cfg(feature = "validation")]
 pub mod docking_graph;
 pub mod graph;
 pub mod input;
 pub mod output;
 pub mod paths;
+pub mod prepared;
 pub mod prior;
 pub mod screening;
 
 pub use input::{DockingTask, PocketMode, prepare_tasks};
 pub use output::{DockResult, Pose};
+pub use prepared::{LigandFeatures, PreparedDocking, PreparedLigand, PreparedProtein};
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -44,26 +47,21 @@ pub struct Protein {
     pub backbone_residue_types: Vec<i32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PreparedComplex {
-    pub version: u32,
-    pub name: String,
-    pub ligand: Arc<Ligand>,
-    pub protein: Arc<Protein>,
-    pub pocket_center: Option<Point>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ComplexRef {
     pub name: String,
     pub ligand: usize,
     pub protein: usize,
     pub pocket_center: Option<Point>,
 }
+const BATCH_VERSION: u32 = 2;
+const BATCH_HEADER: &[u8] = b"COSMOL\x02";
+
 /// Deduplicated wire representation: shared receptors are serialized once.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PreparedBatch {
     pub version: u32,
-    pub ligands: Vec<Arc<Ligand>>,
-    pub proteins: Vec<Arc<Protein>>,
+    pub ligands: Vec<Arc<PreparedLigand>>,
+    pub proteins: Vec<Arc<PreparedProtein>>,
     pub complexes: Vec<ComplexRef>,
 }
 impl PreparedBatch {
@@ -74,7 +72,7 @@ impl PreparedBatch {
         if path.extension().is_some_and(|e| e == "json") {
             serde_json::to_writer(&mut file, self)?;
         } else {
-            file.write_all(b"COSMOL\x01")?;
+            file.write_all(BATCH_HEADER)?;
             file.write_all(&postcard::to_stdvec(self)?)?;
         }
         file.flush()?;
@@ -82,15 +80,19 @@ impl PreparedBatch {
     }
     pub fn read(path: &std::path::Path) -> anyhow::Result<Self> {
         let data = std::fs::read(path)?;
-        if let Some(payload) = data.strip_prefix(b"COSMOL\x01") {
+        if let Some(payload) = data.strip_prefix(BATCH_HEADER) {
             Ok(postcard::from_bytes(payload)?)
         } else {
+            anyhow::ensure!(
+                !data.starts_with(b"COSMOL"),
+                "unsupported .csm format; regenerate with cosmol prepare"
+            );
             Ok(serde_json::from_slice(&data)?)
         }
     }
-    pub fn new(complexes: &[PreparedComplex]) -> Self {
+    pub fn new(complexes: &[PreparedDocking]) -> Self {
         let mut b = Self {
-            version: 1,
+            version: BATCH_VERSION,
             ligands: vec![],
             proteins: vec![],
             complexes: vec![],
@@ -119,12 +121,15 @@ impl PreparedBatch {
         }
         b
     }
-    pub fn into_complexes(self) -> anyhow::Result<Vec<PreparedComplex>> {
-        anyhow::ensure!(self.version == 1, "unsupported batch schema version");
+    pub fn into_complexes(self) -> anyhow::Result<Vec<PreparedDocking>> {
+        anyhow::ensure!(
+            self.version == BATCH_VERSION,
+            "unsupported batch schema version"
+        );
         let mut out = Vec::new();
         for c in self.complexes {
-            let v = PreparedComplex {
-                version: 1,
+            let v = PreparedDocking {
+                seed: None,
                 name: c.name,
                 ligand: Arc::clone(
                     self.ligands
@@ -144,57 +149,72 @@ impl PreparedBatch {
         Ok(out)
     }
 }
-impl PreparedComplex {
-    pub fn validate(&self) -> anyhow::Result<()> {
+impl PreparedDocking {
+    pub(crate) fn validate_name(name: &str) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.name.is_empty()
-                && self.name != "."
-                && self.name != ".."
-                && !self.name.contains(['/', '\\']),
+            !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\']),
             "invalid complex name"
         );
-        anyhow::ensure!(self.version == 1, "unsupported input schema");
-        for g in [&self.ligand.graph, &self.protein.graph] {
-            let n = g.elements.len();
-            anyhow::ensure!(
-                n > 0 && g.positions.len() == n && g.chirality.len() == n,
-                "inconsistent atom graph arrays"
-            );
-            anyhow::ensure!(
-                g.elements.iter().all(|&z| (0..119).contains(&z))
-                    && g.chirality.iter().all(|&c| c == 0 || c == 1)
-                    && g.positions.iter().flatten().all(|v| v.is_finite()),
-                "invalid atomic numbers or coordinates"
-            );
-            for b in &g.bonds {
-                anyhow::ensure!(
-                    (b.src as usize) < n && (b.dst as usize) < n && (0..22).contains(&b.kind),
-                    "invalid chemical bond"
-                );
-            }
-            for &(c, ns) in &g.centers {
-                anyhow::ensure!(
-                    (c as usize) < n && ns.iter().all(|&i| i >= -1 && i < n as i32),
-                    "invalid stereo indices"
-                );
-            }
-        }
-        let p = &self.protein;
+        Ok(())
+    }
+    pub fn validate(&self) -> anyhow::Result<()> {
+        Self::validate_name(&self.name)?;
         anyhow::ensure!(
-            p.backbone_positions.iter().flatten().all(|v| v.is_finite())
-                && self
-                    .pocket_center
-                    .is_none_or(|p| p.iter().all(|v| v.is_finite())),
+            self.pocket_center
+                .is_none_or(|p| p.iter().all(|v| v.is_finite())),
+            "invalid backbone or pocket coordinates"
+        );
+        Ok(())
+    }
+}
+impl AtomGraph {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        let n = self.elements.len();
+        anyhow::ensure!(
+            n > 0 && self.positions.len() == n && self.chirality.len() == n,
+            "inconsistent atom graph arrays"
+        );
+        anyhow::ensure!(
+            self.elements.iter().all(|&z| (0..119).contains(&z))
+                && self.chirality.iter().all(|&c| c == 0 || c == 1)
+                && self.positions.iter().flatten().all(|v| v.is_finite()),
+            "invalid atomic numbers or coordinates"
+        );
+        for b in &self.bonds {
+            anyhow::ensure!(
+                (b.src as usize) < n && (b.dst as usize) < n && (0..22).contains(&b.kind),
+                "invalid chemical bond"
+            );
+        }
+        for &(c, ns) in &self.centers {
+            anyhow::ensure!(
+                (c as usize) < n && ns.iter().all(|&i| i >= -1 && i < n as i32),
+                "invalid stereo indices"
+            );
+        }
+        Ok(())
+    }
+}
+impl Protein {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        self.graph.validate()?;
+
+        anyhow::ensure!(
+            self.backbone_positions
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite()),
             "invalid backbone or pocket coordinates"
         );
         anyhow::ensure!(
-            p.backbone_positions.len() == p.backbone_atom_types.len()
-                && p.backbone_positions.len() == p.backbone_residue_types.len(),
+            self.backbone_positions.len() == self.backbone_atom_types.len()
+                && self.backbone_positions.len() == self.backbone_residue_types.len(),
             "inconsistent backbone arrays"
         );
         anyhow::ensure!(
-            p.backbone_atom_types.iter().all(|&t| t == 3 || t == 4)
-                && p.backbone_residue_types
+            self.backbone_atom_types.iter().all(|&t| t == 3 || t == 4)
+                && self
+                    .backbone_residue_types
                     .iter()
                     .all(|&r| (0..25).contains(&r)),
             "invalid backbone features"
@@ -231,7 +251,7 @@ pub fn mean(points: &[Point]) -> Point {
 /// CPU-only explicit-H input and mapping into the docking heavy-atom order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UnboundLigand {
-    pub ligand: Arc<Ligand>,
+    pub ligand: Arc<PreparedLigand>,
     pub heavy_indices: Vec<usize>,
 }
 pub mod conformer_archive;
