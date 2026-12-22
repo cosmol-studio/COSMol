@@ -172,10 +172,10 @@ pub fn unbound_smiles(smiles: &str, docking: &Ligand) -> Result<crate::UnboundLi
         "unbound/docking heavy bond mapping mismatch"
     );
     Ok(crate::UnboundLigand {
-        ligand: std::sync::Arc::new(Ligand {
+        ligand: std::sync::Arc::new(PreparedLigand::deferred(Ligand {
             graph,
             sdf_template: String::new(),
-        }),
+        })?),
         heavy_indices,
     })
 }
@@ -239,10 +239,10 @@ pub fn unbound_description(
         mol
     };
     Ok(crate::UnboundLigand {
-        ligand: std::sync::Arc::new(Ligand {
+        ligand: std::sync::Arc::new(PreparedLigand::deferred(Ligand {
             graph,
             sdf_template: mol.to_sdf_3d()?,
-        }),
+        })?),
         heavy_indices,
     })
 }
@@ -529,21 +529,21 @@ pub fn protein(path: &Path) -> Result<Protein> {
     })
 }
 
-pub fn prepare(name: String, pdb: &Path, sdf: &Path) -> Result<PreparedComplex> {
+pub fn prepare(name: String, pdb: &Path, sdf: &Path) -> Result<PreparedDocking> {
     prepare_description(
         name,
         pdb,
         sdf.to_str().context("non-UTF8 ligand description")?,
     )
 }
-pub fn prepare_description(name: String, pdb: &Path, description: &str) -> Result<PreparedComplex> {
+pub fn prepare_description(name: String, pdb: &Path, description: &str) -> Result<PreparedDocking> {
     let input = LigandDescription::resolve(Path::new("."), description)?;
     let (p, l) = rayon::join(|| protein(pdb), || input.read());
-    Ok(PreparedComplex {
-        version: 1,
+    Ok(PreparedDocking {
+        seed: None,
         name,
-        ligand: Arc::new(l?),
-        protein: Arc::new(p?),
+        ligand: Arc::new(PreparedLigand::new(l?)?),
+        protein: Arc::new(PreparedProtein::new(p?)?),
         pocket_center: None,
     })
 }

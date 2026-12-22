@@ -1,5 +1,6 @@
 use burn::tensor::{Device, Int, Tensor};
 use cosmol_dock_model::{
+    DockingBatch,
     gpu_graph::{GpuDockingGraph, StaticGraphData},
     network::{GpuGraph, download},
 };
@@ -47,13 +48,22 @@ fn compare(a: GpuGraph, b: &Graph) {
         .collect();
     assert_eq!(download(a.vectors), expected, "vectors");
 }
-fn synthetic(p: usize) -> PreparedComplex {
+fn prepared((ligand, protein): &(Ligand, Protein)) -> anyhow::Result<PreparedDocking> {
+    Ok(PreparedDocking {
+        seed: None,
+        name: "test".into(),
+        ligand: Arc::new(PreparedLigand::deferred(ligand.clone())?),
+        protein: Arc::new(PreparedProtein::without_backbone_edges(protein.clone())?),
+        pocket_center: None,
+    })
+}
+fn synthetic(p: usize) -> (Ligand, Protein) {
     let ligand = AtomGraph {
         elements: vec![6, 7, 8, 6],
         positions: vec![[0., 0., 0.], [1., 0., 0.], [20., 0., 0.], [0., 1., 0.]],
         bonds: vec![
             Bond {
-                src: 2,
+                src: 3,
                 dst: 0,
                 kind: 4,
             },
@@ -107,21 +117,18 @@ fn synthetic(p: usize) -> PreparedComplex {
         chirality: vec![0; p],
         centers: vec![],
     };
-    PreparedComplex {
-        version: 1,
-        name: format!("p{p}"),
-        ligand: Arc::new(Ligand {
+    (
+        Ligand {
             graph: ligand,
             sdf_template: String::new(),
-        }),
-        protein: Arc::new(Protein {
+        },
+        Protein {
             graph: protein,
             backbone_positions: vec![],
             backbone_atom_types: vec![],
             backbone_residue_types: vec![],
-        }),
-        pocket_center: None,
-    }
+        },
+    )
 }
 #[test]
 #[ignore = "requires CUDA; COSMOL_GPU defaults to 1"]
@@ -136,13 +143,17 @@ fn gpu_graph_exact_cpu_csr_and_reuse() -> anyhow::Result<()> {
             anyhow::anyhow!("set COSMOL_ASSETS to the molecular fixture directory")
         })?);
     for (name, protein) in [("6fe5", "6fe5_protein.pdb"), ("1sre", "1sre_clean.pdb")] {
-        cases.push(chemistry::prepare(
-            name.into(),
-            &root.join("input").join(protein),
-            &root.join(format!("input/{name}_ligand.sdf")),
-        )?);
+        cases.push((
+            chemistry::ligand(&root.join(format!("input/{name}_ligand.sdf")))?,
+            chemistry::protein(&root.join("input").join(protein))?,
+        ));
     }
-    let shared = StaticGraphData::new(&cases, gpu)?;
+    let inputs = cases
+        .iter()
+        .map(prepared)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let batch = DockingBatch::collate(inputs)?.into_device(gpu);
+    let shared = batch.graph().clone();
     let ids = [0, 1, 2, 3, 2];
     let mut plan = GpuDockingGraph::new(shared, &ids, &d)?;
     for layout in [
@@ -166,7 +177,7 @@ fn gpu_graph_exact_cpu_csr_and_reuse() -> anyhow::Result<()> {
                 .enumerate()
                 .map(|(k, &i)| {
                     cases[i]
-                        .ligand
+                        .0
                         .graph
                         .positions
                         .iter()
@@ -179,8 +190,8 @@ fn gpu_graph_exact_cpu_csr_and_reuse() -> anyhow::Result<()> {
                 .zip(&positions)
                 .map(|(&i, p)| {
                     let c = &cases[i];
-                    DockingGraphBuilder::new(&c.ligand.graph, &c.protein.graph).build(
-                        &SpatialIndex::new(&c.protein.graph.positions, 8.),
+                    DockingGraphBuilder::new(&c.0.graph, &c.1.graph).build(
+                        &SpatialIndex::new(&c.1.graph.positions, 8.),
                         p,
                         cutoff,
                         cap,
@@ -204,17 +215,18 @@ fn gpu_graph_exact_cpu_csr_and_reuse() -> anyhow::Result<()> {
 #[test]
 #[ignore = "requires CUDA; COSMOL_GPU defaults to 1"]
 fn gpu_graph_cutoff_rounding_and_empty_edges() -> anyhow::Result<()> {
+    cosmol_dock_model::allow_compilation();
     cosmol_dock_model::initialize();
     let gpu = std::env::var("COSMOL_GPU").unwrap_or("1".into()).parse()?;
     let d = Device::cuda(gpu);
     let mut c = synthetic(1);
-    let ligand = Arc::make_mut(&mut c.ligand);
+    let ligand = &mut c.0;
     ligand.graph.elements = vec![6];
     ligand.graph.chirality = vec![0];
     ligand.graph.positions = vec![[0.; 3]];
     ligand.graph.bonds.clear();
     ligand.graph.centers.clear();
-    let protein = Arc::make_mut(&mut c.protein);
+    let protein = &mut c.1;
     let mut positions = Vec::new();
     for i in 1u32..16385 {
         let hash = i.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -241,15 +253,18 @@ fn gpu_graph_cutoff_rounding_and_empty_edges() -> anyhow::Result<()> {
     protein.graph.chirality = vec![0; n];
     protein.graph.bonds.clear();
     let mut plan = GpuDockingGraph::new(
-        StaticGraphData::new(std::slice::from_ref(&c), gpu)?,
+        DockingBatch::collate(vec![prepared(&c)?])?
+            .into_device(gpu)
+            .graph()
+            .clone(),
         &[0],
         &d,
     )?;
     let origin = [[0.; 3]];
     let far = [[1000.; 3]];
     for p in [&origin, &far, &origin] {
-        let cpu = DockingGraphBuilder::new(&c.ligand.graph, &c.protein.graph).build(
-            &SpatialIndex::new(&c.protein.graph.positions, 8.),
+        let cpu = DockingGraphBuilder::new(&c.0.graph, &c.1.graph).build(
+            &SpatialIndex::new(&c.1.graph.positions, 8.),
             p,
             8.,
             99999,
@@ -259,5 +274,35 @@ fn gpu_graph_cutoff_rounding_and_empty_edges() -> anyhow::Result<()> {
             &Graph::batch(&[cpu]),
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CUDA; COSMOL_GPU defaults to 1"]
+fn conformer_graph_matches_cpu_in_both_precisions() -> anyhow::Result<()> {
+    cosmol_dock_model::allow_compilation();
+    cosmol_dock_model::initialize();
+    let gpu = std::env::var("COSMOL_GPU").unwrap_or("1".into()).parse()?;
+    let device = Device::cuda(gpu);
+    let c = synthetic(1);
+    let atoms = &c.0.graph;
+    let mut p = atoms.positions.clone();
+    p[1][0] = 1.012345;
+    let expected = graph::conformation(atoms, &p, 8.0);
+    let input = UnboundLigand {
+        ligand: Arc::new(PreparedLigand::deferred(c.0)?),
+        heavy_indices: vec![0, 1, 2, 3],
+    };
+    let shared = StaticGraphData::ligand_only(&[input], gpu)?;
+    let mut plan = GpuDockingGraph::new(shared, &[0], &device)?;
+    let coords = Tensor::<2>::from_data(
+        burn::tensor::TensorData::new(p.as_flattened().to_vec(), [p.len(), 3]),
+        &device,
+    );
+    compare(
+        plan.build_tensor::<half::f16>(coords.clone(), 8.0, 999)?,
+        &expected,
+    );
+    compare(plan.build_tensor::<f32>(coords, 8.0, 999)?, &expected);
     Ok(())
 }

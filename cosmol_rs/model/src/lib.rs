@@ -1,22 +1,21 @@
 //! Burn model parameters and CubeCL inference blocks.
 #![doc = include_str!("../README.md")]
 pub mod csr;
+pub mod docking;
 pub mod fused;
 pub mod gpu_graph;
 pub mod kernels;
-pub mod loading;
+mod model;
 pub mod network;
-#[cfg(feature = "packed-weights")]
-mod packed_weights;
-pub mod replay;
-pub mod runtime;
 pub mod scoring;
 pub mod screening;
 pub mod weights;
 
 pub use conformation::ConformerOptions;
-pub use loading::{ModelConfig, Precision};
-pub use runtime::{Options as DockingOptions, Runtime, Timings};
+pub use docking::DockingOptions;
+pub use gpu_graph::{DeviceBatch, DockingBatch};
+pub use model::{COSMol, ModelConfig, Precision, Timings};
+pub use weights::NamedTensors;
 
 /// Explicit opt-in for prewarming. By default a missing PTX/CUBIN terminates
 /// the process with exit code 78 before compiling. Call before initializing GPUs.
@@ -35,26 +34,6 @@ pub fn initialize() {
     });
 }
 
-/// Only the explicit cache-building mode selects writable cache storage.
-pub fn build_cache_at(directory: &std::path::Path) {
-    initialize();
-    cubecl::environment::set_root(directory);
-}
-
-pub fn load_cache(path: &std::path::Path) -> anyhow::Result<()> {
-    anyhow::ensure!(path.is_file(), "cache is missing: {}", path.display());
-    initialize();
-    cubecl::environment::load(path);
-    Ok(())
-}
-
-pub fn export_cache(path: &std::path::Path) -> anyhow::Result<()> {
-    cubecl::environment::bundle().save(path, cubecl::bundle::BundleFormat::Sqlite)?;
-    Ok(())
-}
-
 pub mod conformation;
 
 mod strict_matmul;
-
-pub mod pocket_precision;

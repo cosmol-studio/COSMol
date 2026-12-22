@@ -1,10 +1,10 @@
 //! Bounded CPU preparation / GPU inference pipeline for virtual screening.
+use crate::ModelConfig;
 use crate::conformation::ConformerOptions;
-use crate::runtime::{Options, Runtime, Timings};
-use crate::{ModelConfig, Precision};
+use crate::{COSMol, DockingOptions, Timings};
 use anyhow::{Context, Result, ensure};
 use cosmol_dock_utils::{
-    Point, PreparedComplex, Protein, chemistry,
+    Point, PreparedDocking, PreparedProtein, chemistry,
     screening::{self, InputFormat, PreparedScreeningRecord as Input, ScoreAggregation},
 };
 use serde::Serialize;
@@ -75,14 +75,13 @@ fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 #[derive(Clone, Debug)]
 pub struct ScreeningConfig {
-    pub allow_compile: bool,
     pub unbound: Option<ConformerOptions>,
     pub root: PathBuf,
     pub out: PathBuf,
     pub format: InputFormat,
     pub target: Option<String>,
     pub max: Option<usize>,
-    pub options: Options,
+    pub options: DockingOptions,
     pub ligand_batch: usize,
     pub gpus: Vec<usize>,
     pub threads: usize,
@@ -107,14 +106,13 @@ impl ScreeningConfig {
             models,
             root: root.into(),
             out: out.into(),
-            allow_compile: false,
             unbound: None,
             format: InputFormat::Dekois,
             target: None,
             max: None,
-            options: Options {
+            options: DockingOptions {
                 pose_batch_size: 640,
-                ..Options::default()
+                ..DockingOptions::default()
             },
             ligand_batch: 32,
             gpus: vec![0],
@@ -183,11 +181,7 @@ impl ScreeningConfig {
         } else {
             "fixed"
         });
-        metadata["precision"] = json!(match self.models.precision {
-            Precision::Fp16 => "fp16",
-            Precision::MixedFp16 => "float16",
-            Precision::Fp32 => "float32",
-        });
+        metadata["precision"] = json!(self.models.precision);
         metadata["fusion"] = json!(crate::fused::mode().as_str());
         metadata["pocket_center_definition"] = json!("reference heavy-atom coordinate mean");
         metadata["docking"]["checkpoint"] = json!(self.models.joint);
@@ -199,9 +193,9 @@ impl ScreeningConfig {
             .context("screening requires a ranker")?;
         metadata["ranker"]["checkpoint"] = json!(ranker);
         metadata["ranker"]["sha256"] = json!(file_sha256(ranker)?);
-        let pocket = self.models.pocket_checkpoint();
-        metadata["pocket"] = json!({"precision":self.models.pocket_precision,"checkpoint":pocket,"sha256":file_sha256(&pocket)?});
-        metadata["score_precision"] = json!(self.models.ranker_precision);
+        let pocket = &self.models.joint;
+        metadata["pocket"] = json!({"precision":self.models.precision.pocket_protocol(),"checkpoint":pocket,"sha256":metadata["docking"]["sha256"]});
+        metadata["score_precision"] = json!("fp32-strict");
         if let Some(options) = &self.unbound {
             metadata["unbound_options"] = json!(options);
         } else if let Some(object) = metadata.as_object_mut() {
@@ -212,10 +206,10 @@ impl ScreeningConfig {
 }
 pub use cosmol_dock_utils::screening::{ScoreRow, write_results};
 
-/// Options for one batch on a caller-owned, already loaded Runtime.
+/// Options for one batch on a caller-owned COSMol instance.
 #[derive(Clone, Debug)]
 pub struct ScreeningOptions {
-    pub options: Options,
+    pub options: DockingOptions,
     pub unbound: Option<ConformerOptions>,
     pub auto_pose: bool,
     pub aggregation: ScoreAggregation,
@@ -223,9 +217,9 @@ pub struct ScreeningOptions {
 impl Default for ScreeningOptions {
     fn default() -> Self {
         Self {
-            options: Options {
+            options: DockingOptions {
                 pose_batch_size: 640,
-                ..Options::default()
+                ..DockingOptions::default()
             },
             unbound: None,
             auto_pose: true,
@@ -237,9 +231,9 @@ impl Default for ScreeningOptions {
 /// Does not load models, create threads, set global options, or parse CLI flags.
 /// `output` receives NPZ archives only when unbound support is enabled.
 pub fn infer_batch(
-    runtime: &Runtime,
+    model: &COSMol,
     inputs: &[Input],
-    protein: &Arc<Protein>,
+    protein: &Arc<PreparedProtein>,
     center: Point,
     options: &ScreeningOptions,
     output: &Path,
@@ -264,7 +258,7 @@ pub fn infer_batch(
     }
     let mut timings = Timings::default();
     let rows = infer_group(
-        runtime,
+        model,
         inputs,
         protein,
         center,
@@ -288,7 +282,7 @@ pub struct ScreeningSummary {
 struct Job {
     id: usize,
     inputs: Vec<Input>,
-    protein: Arc<Protein>,
+    protein: Arc<PreparedProtein>,
     center: Point,
     checkpoint: PathBuf,
     log: PathBuf,
@@ -321,22 +315,32 @@ fn recommend_pose_batch(requested: usize, memory: Option<u64>, l: usize, p: usiz
         .next_back()
         .unwrap_or(limit)
 }
-fn pose_batch(rt: &Runtime, inputs: &[Input], protein: &Protein, cfg: &ScreeningOptions) -> usize {
+fn pose_batch(
+    model: &COSMol,
+    inputs: &[Input],
+    protein: &PreparedProtein,
+    cfg: &ScreeningOptions,
+) -> usize {
     if !cfg.auto_pose {
         return cfg.options.pose_batch_size;
     }
     let largest = inputs
         .iter()
         .filter_map(|r| r.ligand.as_ref())
-        .map(|l| l.graph.elements.len())
+        .map(|l| l.nodes().graph.elements.len())
         .max()
         .unwrap_or(1);
     recommend_pose_batch(
         cfg.options.pose_batch_size,
-        rt.total_device_memory()
-            .map(|bytes| if rt.pure { bytes } else { bytes / 8 }),
+        model.total_device_memory().map(|bytes| {
+            if model.precision.is_fp16() {
+                bytes
+            } else {
+                bytes / 8
+            }
+        }),
         largest,
-        protein.graph.elements.len(),
+        protein.nodes().graph.elements.len(),
     )
 }
 fn metadata_matches(old: &Value, expected: &Value) -> Result<bool> {
@@ -368,9 +372,9 @@ fn metadata_matches(old: &Value, expected: &Value) -> Result<bool> {
     Ok(old == expected)
 }
 fn infer_group(
-    rt: &Runtime,
+    model: &COSMol,
     inputs: &[Input],
-    protein: &Arc<Protein>,
+    protein: &Arc<PreparedProtein>,
     center: Point,
     cfg: &ScreeningOptions,
     timings: &mut Timings,
@@ -389,8 +393,8 @@ fn infer_group(
     let complexes: Vec<_> = inputs
         .iter()
         .filter_map(|r| {
-            r.ligand.as_ref().map(|ligand| PreparedComplex {
-                version: 1,
+            r.ligand.as_ref().map(|ligand| PreparedDocking {
+                seed: None,
                 name: format!("vs_{}", r.record.source_index),
                 ligand: ligand.clone(),
                 protein: protein.clone(),
@@ -398,11 +402,12 @@ fn infer_group(
             })
         })
         .collect();
-    if complexes.is_empty() {
+    let n_complexes = complexes.len();
+    if n_complexes == 0 {
         return Ok(rows);
     }
     let mut options = cfg.options.clone();
-    options.pose_batch_size = pose_batch(rt, inputs, protein, cfg);
+    options.pose_batch_size = pose_batch(model, inputs, protein, cfg);
     options.seed = options
         .seed
         .checked_add(inputs[0].record.source_index as u64)
@@ -410,7 +415,8 @@ fn infer_group(
     // A poisoned CUDA context cannot be repaired by retrying tensors in the same
     // process. Preserve finished checkpoints and propagate the original error.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        rt.infer(&complexes, &options)
+        let batch = crate::DockingBatch::collate(complexes)?.into_device(model.gpu);
+        model.dock(&batch, &options)
     }))
     .map_err(|e| {
         anyhow::anyhow!(
@@ -424,10 +430,7 @@ fn infer_group(
     match result {
         Ok((result, t)) => {
             timings.accumulate(&t);
-            ensure!(
-                result.len() == complexes.len(),
-                "docking result count mismatch"
-            );
+            ensure!(result.len() == n_complexes, "docking result count mismatch");
             let valid: Vec<_> = inputs.iter().filter(|r| r.ligand.is_some()).collect();
             let mut free_inputs = vec![];
             let free = if let Some(conf) = &cfg.unbound {
@@ -438,7 +441,7 @@ fn infer_group(
                 let mut conf = conf.clone();
                 // Separate deterministic stream so enabling support cannot change docking.
                 conf.seed = options.seed.wrapping_add(0x636f6e666f726d73);
-                let (free, t) = rt.infer_conformations(&free_inputs, &conf)?;
+                let (free, t) = model.generate_conformers(&free_inputs, &conf)?;
                 timings.accumulate(&t);
                 Some(free)
             } else {
@@ -500,14 +503,14 @@ fn infer_group(
                 });
             }
         }
-        Err(error) if crate::runtime::is_out_of_memory(&error) => {
+        Err(error) if crate::model::is_out_of_memory(&error) => {
             return Err(error).context("GPU memory exhausted after pose-batch backoff");
         }
         Err(error) if inputs.len() > 1 => {
             let mid = inputs.len() / 2;
-            rows = infer_group(rt, &inputs[..mid], protein, center, cfg, timings, output)?;
+            rows = infer_group(model, &inputs[..mid], protein, center, cfg, timings, output)?;
             rows.extend(infer_group(
-                rt,
+                model,
                 &inputs[mid..],
                 protein,
                 center,
@@ -531,22 +534,17 @@ struct Workers {
 fn execute_job(
     job: &Job,
     gpu: usize,
-    rt: &mut Option<Runtime>,
+    model: &mut Option<COSMol>,
     cfg: &ScreeningConfig,
 ) -> Result<Vec<ScoreRow>> {
     let start = Instant::now();
     let mut timings = Timings::default();
-    if job.inputs.iter().any(|v| v.ligand.is_some()) && rt.is_none() {
-        *rt = Some(cfg.models.load(gpu)?);
-        if cfg.unbound.is_some() {
-            rt.as_mut()
-                .unwrap()
-                .enable_conformations(&cfg.models.joint, cfg.models.precision.flags().0)?;
-        }
+    if job.inputs.iter().any(|v| v.ligand.is_some()) && model.is_none() {
+        *model = Some(COSMol::load(&cfg.models, gpu)?);
     }
-    let rows = if let Some(rt) = rt.as_ref() {
+    let rows = if let Some(model) = model.as_ref() {
         infer_group(
-            rt,
+            model,
             &job.inputs,
             &job.protein,
             job.center,
@@ -567,7 +565,7 @@ fn execute_job(
         .open(job.log.join(format!("batches_cuda_{gpu}.jsonl")))?;
     serde_json::to_writer(
         &mut log,
-        &json!({"batch_id":job.id,"gpu":gpu,"batch_size":job.inputs.len(),"ok":rows.iter().filter(|r|r.status=="ok").count(),"seconds":start.elapsed().as_secs_f64(),"timings":timings,"pose_batch_limit":rt.as_ref().map(|rt|pose_batch(rt,&job.inputs,&job.protein,&cfg.inference_options())),"effective_pose_batch_limit":rt.as_ref().map(|rt|rt.effective_pose_batch_size(pose_batch(rt,&job.inputs,&job.protein,&cfg.inference_options()))),"conformer_pose_limit":rt.as_ref().and_then(Runtime::learned_conformer_pose_limit),"pocket_chunk_limit":rt.as_ref().and_then(Runtime::learned_pocket_chunk_limit),"memory_report":rt.as_ref().map(Runtime::memory_report)}),
+        &json!({"batch_id":job.id,"gpu":gpu,"batch_size":job.inputs.len(),"ok":rows.iter().filter(|r|r.status=="ok").count(),"seconds":start.elapsed().as_secs_f64(),"timings":timings,"pose_batch_limit":model.as_ref().map(|model|pose_batch(model,&job.inputs,&job.protein,&cfg.inference_options())),"effective_pose_batch_limit":model.as_ref().map(|model|model.effective_pose_batch_size(pose_batch(model,&job.inputs,&job.protein,&cfg.inference_options()))),"conformer_pose_limit":model.as_ref().and_then(COSMol::learned_conformer_pose_limit),"pocket_chunk_limit":model.as_ref().and_then(COSMol::learned_pocket_chunk_limit),"memory_report":model.as_ref().map(COSMol::memory_report)}),
     )?;
     log.write_all(b"\n")?;
     Ok(rows)
@@ -579,7 +577,7 @@ fn worker(
     cfg: Arc<ScreeningConfig>,
     cancel: Arc<AtomicBool>,
 ) {
-    let mut rt = None;
+    let mut model = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -592,7 +590,7 @@ fn worker(
             break;
         }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            execute_job(&job, gpu, &mut rt, &cfg)
+            execute_job(&job, gpu, &mut model, &cfg)
         }))
         .map_err(|p| {
             anyhow::anyhow!(
@@ -727,7 +725,9 @@ fn process_target(path: &Path, cfg: &ScreeningConfig, pool: &Workers) -> Result<
         );
         return Ok(0);
     }
-    let protein = Arc::new(chemistry::protein(&target.protein_path)?);
+    let protein = Arc::new(PreparedProtein::without_backbone_edges(
+        chemistry::protein(&target.protein_path)?,
+    )?);
     let total_jobs = missing.len();
     let mut sent = 0;
     for (id, records, checkpoint) in missing {
@@ -807,9 +807,6 @@ pub fn run(mut cfg: ScreeningConfig) -> Result<ScreeningSummary> {
 
 fn run_inner(cfg: ScreeningConfig) -> Result<ScreeningSummary> {
     let started = Instant::now();
-    if cfg.allow_compile {
-        crate::allow_compilation();
-    }
     let targets = screening::discover_targets(&cfg.root, cfg.format, cfg.target.as_deref())?;
     let cfg = Arc::new(cfg);
     let pool = Workers::new(cfg.clone());

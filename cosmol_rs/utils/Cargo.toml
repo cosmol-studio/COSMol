@@ -7,6 +7,9 @@ edition.workspace = true
 rust-version.workspace = true
 include = ["Cargo.toml", "README.md", "src/**/*.rs", "tests/**/*.rs"]
 
+[features]
+validation = []
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
@@ -19,3 +22,6 @@ rand.workspace = true
 rand_distr.workspace = true
 postcard = { version = "1", features = ["use-std"] }
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+cosmol-dock-utils = { path = ".", features = ["validation"] }

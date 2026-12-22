@@ -1,7 +1,12 @@
 //! First-use GPU warmup. Only the CLI opts in; library inference is unchanged.
 use anyhow::Result;
-use cosmol_dock_model::{ConformerOptions, DockingOptions, ModelConfig, fused};
-use cosmol_dock_utils::{AtomGraph, Bond, Ligand, PreparedComplex, Protein, UnboundLigand};
+use cosmol_dock_model::{
+    COSMol, ConformerOptions, DockingBatch, DockingOptions, ModelConfig, fused,
+};
+use cosmol_dock_utils::{
+    AtomGraph, Bond, Ligand, PreparedDocking, PreparedLigand, PreparedProtein, Protein,
+    UnboundLigand,
+};
 use cubecl_environment::persistence::{CacheOption, Namespace, Store, StoreOptions};
 use std::time::Instant;
 
@@ -17,24 +22,14 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
     // Match the CUDA driver version used by the CUBIN cache.
     let mut driver = 0;
     unsafe { cudarc::driver::sys::cuDriverGetVersion(&mut driver).result()? };
-    let mut models = config.clone();
-    // A standalone Joint installation does not require the optional ranker.
-    if models.ranker.is_none() {
-        let ranker = models.joint.with_file_name("Pose_ranker_v6.ckpt");
-        if ranker.is_file() {
-            models.ranker = Some(ranker);
-        }
-    }
     // Store completion alongside the kernels so clearing the cache also resets warmup.
     let key = format!(
-        "{:?}/{:?}/{driver}/{:?}/{:?}/{:?}/{:?}/{}",
+        "{:?}/{:?}/{driver}/{:?}/{:?}/{}",
         buildid::build_id(),
         context.compute_capability()?,
         fused::mode(),
-        models.precision,
-        models.pocket_precision,
-        models.ranker_precision,
-        models.ranker.is_some()
+        config.precision,
+        config.ranker.is_some()
     );
     let mut ready = Store::<String, bool>::new(
         StoreOptions::new()
@@ -46,22 +41,26 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
     }
     let start = Instant::now();
     eprintln!("Preparing GPU kernels for first use on GPU {gpu}...");
-    // Keep replay plans and adaptive batch limits separate from the real job.
-    let mut runtime = models.load(gpu)?;
-    let mut sample = synthetic_complex(4, 64);
-    if models.ranker.is_some() {
+    // Keep adaptive batch limits separate from the real job.
+    let model = COSMol::load(config, gpu)?;
+    let sample = synthetic_complex(4, 64)?;
+    if config.ranker.is_some() {
         let one_step = DockingOptions {
             steps: 1,
             ..Default::default()
         };
         // Cover full pocket batches, an odd tail and the scoring cap above 999 atoms.
-        runtime.infer(&[synthetic_complex(12, 1234)], &one_step)?;
-        runtime.infer(std::slice::from_ref(&sample), &one_step)?;
-        sample.pocket_center = Some([0.; 3]);
+        let large = DockingBatch::collate(vec![synthetic_complex(12, 1234)?])?.into_device(gpu);
+        model.dock(&large, &one_step)?;
+        let blind = DockingBatch::collate(vec![sample.clone()])?.into_device(gpu);
+        model.dock(&blind, &one_step)?;
+        let mut fixed = sample.clone();
+        fixed.pocket_center = Some([0.; 3]);
+        let jobs = DockingBatch::collate(vec![fixed])?.into_device(gpu);
         // Screening uses the same forward pass with a fixed center and larger batches.
         for count in [80, 160, 320, 640] {
-            runtime.infer(
-                std::slice::from_ref(&sample),
+            model.dock(
+                &jobs,
                 &DockingOptions {
                     num_conformations: count,
                     pose_batch_size: count,
@@ -69,15 +68,14 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
                 },
             )?;
         }
-        runtime.enable_conformations(&models.joint, models.precision.flags().0)?;
     }
     let input = UnboundLigand {
-        heavy_indices: (0..sample.ligand.graph.elements.len()).collect(),
+        heavy_indices: (0..sample.ligand.nodes().graph.elements.len()).collect(),
         ligand: sample.ligand,
     };
     // Standalone conformers and screening support use different batch sizes.
     for options in [ConformerOptions::standalone(), ConformerOptions::default()] {
-        runtime.infer_conformations(
+        model.generate_conformers(
             std::slice::from_ref(&input),
             &ConformerOptions {
                 steps: 2,
@@ -85,7 +83,7 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
             },
         )?;
     }
-    runtime.memory_cleanup()?;
+    model.memory_cleanup()?;
     ready
         .insert(key, true)
         .map_err(|_| anyhow::anyhow!("cannot persist warmup status"))?;
@@ -96,7 +94,7 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
     Ok(())
 }
 
-fn synthetic_complex(side: u32, backbone: usize) -> PreparedComplex {
+fn synthetic_complex(side: u32, backbone: usize) -> Result<PreparedDocking> {
     fn graph(n: u32, side: u32) -> AtomGraph {
         AtomGraph {
             elements: vec![6; n as usize],
@@ -131,21 +129,21 @@ fn synthetic_complex(side: u32, backbone: usize) -> PreparedComplex {
     }
     let protein = graph(side.pow(3), side);
 
-    PreparedComplex {
-        version: 1,
+    Ok(PreparedDocking {
+        seed: None,
         name: "warmup".into(),
-        ligand: Ligand {
+        ligand: PreparedLigand::new(Ligand {
             graph: graph(13, 4),
             sdf_template: String::new(),
-        }
+        })?
         .into(),
-        protein: Protein {
+        protein: PreparedProtein::new(Protein {
             backbone_positions: protein.positions[..backbone].to_vec(),
             backbone_atom_types: [3, 4].repeat(backbone / 2),
             backbone_residue_types: vec![0; backbone],
             graph: protein,
-        }
+        })?
         .into(),
         pocket_center: None,
-    }
+    })
 }

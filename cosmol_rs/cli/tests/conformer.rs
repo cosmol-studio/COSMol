@@ -1,7 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use cosmol_dock_model::{
-    conformation::ConformerOptions,
-    runtime::{Options, Runtime},
+    COSMol, DockingBatch, DockingOptions, ModelConfig, conformation::ConformerOptions,
 };
 use cosmol_dock_utils::{UnboundLigand, chemistry};
 use cosmolkit::Molecule;
@@ -64,13 +63,19 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     );
     let joint = assets.join("ckpt/Joint_all_v6.2.ckpt");
     let score = assets.join("ckpt/Pose_ranker_v6.ckpt");
-    // Enable compilation for the direct Runtime comparisons below.
+    // Enable compilation for the direct COSMol comparisons below.
     cosmol_dock_model::allow_compilation();
-    let only_joint = Runtime::load_conformations(&joint, gpu, true, true)?;
+    let only_joint = COSMol::load(&ModelConfig::conformations(&joint), gpu)?;
     ensure!(only_joint.scoring_protocol().is_null());
+    let sample = chemistry::prepare(
+        "6fe5".into(),
+        &assets.join("input/6fe5_protein.pdb"),
+        &assets.join("input/6fe5_ligand.sdf"),
+    )?;
+    let batch = DockingBatch::collate(vec![sample])?.into_device(gpu);
     ensure!(
         only_joint
-            .infer(&[], &Options::default())
+            .dock(&batch, &DockingOptions::default())
             .unwrap_err()
             .to_string()
             .contains("requires a PoseRanker")
@@ -88,7 +93,7 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         .iter()
         .flat_map(|input| {
             (0..2).map(move |pose| {
-                (0..input.ligand.graph.elements.len())
+                (0..input.ligand.nodes().graph.elements.len())
                     .map(|atom| {
                         let x = (atom * 3 + pose) as f32;
                         [x.sin(), (x + 1.0).cos(), (x * 0.7).sin()]
@@ -98,11 +103,10 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         })
         .collect::<Vec<_>>();
     let (expected, _) =
-        only_joint.infer_conformations_with_initial(&inputs, &options, Some(&initial))?;
-    let mut screening = Runtime::load_precision(&joint, &score, gpu, true, true)?;
-    screening.enable_conformations(&joint, true)?;
+        only_joint.generate_conformers_with_initial(&inputs, &options, Some(&initial))?;
+    let screening = COSMol::load(&ModelConfig::docking(&joint, &score), gpu)?;
     let (actual, _) =
-        screening.infer_conformations_with_initial(&inputs, &options, Some(&initial))?;
+        screening.generate_conformers_with_initial(&inputs, &options, Some(&initial))?;
     ensure!(
         expected == actual,
         "standalone and screening conformer engines differ with fixed initial coordinates"
@@ -157,7 +161,7 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     );
     successful(first)?;
     let manifest: serde_json::Value = serde_json::from_slice(&fs::read(single.join("run.json"))?)?;
-    ensure!(manifest["compilation_allowed"] == true);
+    ensure!(manifest["precision"] == "fp16");
     ensure!(
         manifest["options"]["num_conformations"] == 40 && manifest["options"]["temperature"] == 1.0
     );
@@ -243,32 +247,6 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
                     .iter()
                     .flatten()
                     .all(|v| v.is_finite())
-            );
-        }
-    }
-    let bpk = joint.with_extension("bpk");
-    if bpk.is_file() {
-        let packed = out.join("packed");
-        successful(
-            invoke(&packed)
-                .args([
-                    "--ligand_description",
-                    "N[C@@H](C)C(=O)O",
-                    "--joint-checkpoint",
-                    bpk.to_str().unwrap(),
-                ])
-                .output()?,
-        )?;
-        for i in 0..40 {
-            let a = read_sdf(&single.join(format!("{i}.sdf")))?;
-            let b = read_sdf(&packed.join(format!("{i}.sdf")))?;
-            ensure!(
-                a.coordinates_3d(0)?
-                    .iter()
-                    .flatten()
-                    .zip(b.coordinates_3d(0)?.iter().flatten())
-                    .all(|(a, b)| (a - b).abs() < 0.01),
-                "ckpt and Burnpack outputs differ"
             );
         }
     }

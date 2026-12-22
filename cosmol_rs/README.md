@@ -52,21 +52,23 @@ printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d 
 
 COSMol predicts the binding site, generates 40 poses over 50 steps and ranks the poses. Open `output/complex_0/` for the ranked SDF files and `scores.csv`. The file `output/run.json` records the settings and timings.
 
-The first GPU run compiles and caches kernels. This can take several minutes. Later runs reuse compatible kernels. Use `--gpu 1` to change the default device from GPU 0, or edit `config/dock_config.toml`. Docking and pocket prediction default to FP16. Pose ranking uses strict FP32 with TF32 disabled.
+The first GPU run compiles and caches kernels. This can take several minutes. Later runs reuse compatible kernels. Use `--gpu 1` to change the default device from GPU 0, or edit `config/dock_config.toml`. By default, docking, pocket prediction and conformer generation use FP16. Pose ranking always uses strict FP32 with TF32 disabled. Use `--precision fp32` for FP32 throughout `dock`, `screen` or `conformer`, or set `precision = "fp32"` in the configuration file.
+
+GPU graph construction supports up to 1,000 atoms per ligand, including explicit hydrogens when present.
 
 ### Supply a binding site
 
-Ligands can be SDF files, MOL2 files or SMILES strings. To specify a pocket using a reference ligand, supply its coordinates in the receptor's coordinate frame. COSMol uses the centroid of its heavy atoms.
+Ligands can be SDF files, MOL2 files or SMILES strings. To supply a pocket center directly, pass three coordinates in angstroms in the receptor's coordinate frame.
 
 ```bash
 ./cosmol dock \
   --protein_path examples/6fe5_protein.pdb \
   --ligand_description 'N[C@@H](C)C(=O)O' \
-  --use_pocket --pocket_description examples/6fe5_ligand.sdf \
+  --use_pocket --pocket_description '[18.167,45.804,42.675]' \
   --out_dir output/supplied
 ```
 
-If the input ligand itself contains the reference coordinates, use `--use_ligand_center_as_pocket`.
+You can also pass a PDB, SDF or MOL2 file, for example `--use_pocket --pocket_description examples/6fe5_ligand.sdf`. COSMol uses its heavy-atom centroid. If the input ligand itself contains the reference coordinates, use `--use_ligand_center_as_pocket`.
 
 ### Dock multiple complexes
 
@@ -76,7 +78,15 @@ If the input ligand itself contains the reference coordinates, use `--use_ligand
   --out_dir output/batch
 ```
 
-Use one row per complex with columns `complex_name`, `protein_path`, `ligand_description` and optional `pocket_description`. Add `--use_pocket` to use the reference files in that column. COSMol writes a separate directory for each complex.
+Use one row per complex with columns `complex_name`, `protein_path`, `ligand_description` and optional `pocket_description`. With `--use_pocket`, each row can supply a reference file or a quoted coordinate array such as `"[18.167,45.804,42.675]"`. COSMol writes a separate directory for each complex.
+
+For parallel docking, add `--gpus 0,1 --batch_size 4 --threads 8`. CPU workers prepare samples concurrently. Samples enter batches as soon as they are ready. Each GPU takes the next available batch. Set `[device].gpus` in the TOML file for a persistent default. Either `--gpu` or `--gpus` overrides that list.
+
+- `--threads` sets the number of CPU preparation workers (default 8).
+- `--batch_size` limits the number of complexes per batch (default 1). The effective size is the smaller of this limit and the number of complexes divided by the number of GPUs, rounded up. For example, 10 complexes on four GPUs with a limit of 8 produce batches of 3, 3, 3 and 1.
+- `--pose_batch_size` limits the number of poses processed together on each GPU (default 40).
+
+Docking assigns each task a seed before preprocessing. The seed is `--seed` (default 42) plus the zero-based input row index. Keep the input order fixed to reproduce the initial samples. GPU numerical results can vary slightly with batch composition. In `run.json`, `complexes` and `task_seeds` follow input order. Each entry in `batch_rows` lists the zero-based rows processed together on the corresponding GPU in `batch_gpus`.
 
 ## Generate free conformers
 
@@ -140,6 +150,8 @@ Check the installed files and test input preparation without a GPU.
 sha256sum -c SHA256SUMS
 ./cosmol prepare --protein_ligand_csv examples/batch_example.csv --output example.csm
 ```
+
+Reuse the prepared inputs with `./cosmol dock --prepared example.csm --out_dir output/batch`. Choose the pocket mode when running `prepare`. The file stores the pocket centers, chemical connectivity, ligand harmonic priors and, for blind docking, protein backbone edges. Regenerate older `.csm` files from the source inputs.
 
 For command options, run `./cosmol dock --help`, `./cosmol conformer --help` or `./cosmol screen --help`. A new binary, GPU architecture, driver, precision, fusion mode or input shape can trigger compilation. Check standard error for `COMPILATION_STARTED` when benchmarking.
 

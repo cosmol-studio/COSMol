@@ -1,5 +1,6 @@
 source_root = "."
 num_conformations = 40
+batch_size = 1
 precision = "fp16"
 fusion = "fused"
 
@@ -11,14 +12,7 @@ gpus = [0]
 inference_steps = 50
 config = "config/Joint/Joint_all.toml"
 
-# Blind-pocket stages only. FP32 is always strict; per-stage overrides are optional.
-[pocket]
-precision = "fp16"
-# predict_precision = "fp32-strict"
-# score_precision = "fp32-strict"
-
 [score]
-precision = "fp32-strict"
 config = "config/pose_ranker_v6.toml"
 # Mean of the highest min(15, number_of_poses) scores.
 aggregation = "topk_mean"

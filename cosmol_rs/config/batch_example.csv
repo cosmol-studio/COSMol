@@ -1,3 +1,4 @@
 complex_name,protein_path,ligand_description,pocket_description
 6fe5,examples/data/6fe5_protein.pdb,examples/data/6fe5_ligand.sdf,examples/data/6fe5_ligand.sdf
 alanine,examples/data/6fe5_protein.pdb,N[C@@H](C)C(=O)O,examples/data/6fe5_ligand.sdf
+6fe5_xyz,examples/data/6fe5_protein.pdb,examples/data/6fe5_ligand.sdf,"[18.167,45.804,42.675]"

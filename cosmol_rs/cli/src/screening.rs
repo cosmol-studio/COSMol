@@ -1,16 +1,12 @@
 //! Command-line adapter; screening execution belongs to cosmol-dock-model.
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use cosmol_dock_model::{
-    ModelConfig, Precision,
-    conformation::ConformerOptions,
-    pocket_precision::PocketPrecisions,
-    runtime::Options,
-    screening::{IMPLEMENTATION, ScreeningConfig, aggregation_protocol, file_sha256},
+    DockingOptions, ModelConfig, conformation::ConformerOptions, screening::ScreeningConfig,
 };
 use cosmol_dock_utils::{paths::expand, screening::ScoreAggregation};
 use serde_json::json;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -20,25 +16,19 @@ fn existing(root: &Path, path: &str) -> Result<PathBuf> {
         .canonicalize()
         .map_err(Into::into)
 }
-fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> {
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> {
     let mut vals = HashMap::new();
     let mut unbound_support = false;
-    let mut allow_compile = true;
-    let mut args = args.peekable();
     while let Some(k) = args.next() {
         if matches!(k.as_str(), "-h" | "--help") {
             println!(
-                "cosmol screen -c config/dock_config.toml --data-root DATA --input-format dekois|dudez --out_dir OUTPUT [--target TARGET]\nOptions: --gpu 0 | --gpus 0,1 --num_confs 40 --ligand_batch_size 32 --pose_batch_size N (default: memory-bounded, up to 640) --steps 50 --max-ligands N --seed 42 --threads 8 --precision fp16|float16|float32 --source-root PATH --fusion fused|unfused\nWeights: Joint and PoseRanker load .ckpt files by default (FP16 docking, strict FP32 scoring). --joint-checkpoint PATH --score-checkpoint PATH override the config. --score-precision fp16|fp32|fp32-strict changes only scoring; --pocket-precision fp16|fp32-strict controls both blind-pocket stages, with --pocket-predict-precision / --pocket-score-precision overrides.\nGPU kernels compile automatically when needed and are cached.\nModels remain resident across targets. Batch checkpoints resume completed batches. --unbound-support [--unbound-num-confs 20 --unbound-scale 2.0 --unbound-atom-budget 128000] saves compatible NPZ ensembles with shared model weights."
+                "cosmol screen -c config/dock_config.toml --data-root DATA --input-format dekois|dudez --out_dir OUTPUT [--target TARGET]\nOptions: --gpu 0 | --gpus 0,1 --num_confs 40 --ligand_batch_size 32 --pose_batch_size N (default: memory-bounded, up to 640) --steps 50 --max-ligands N --seed 42 --threads 8 --precision fp16|fp32 --source-root PATH --fusion fused|unfused\nWeights: Joint and PoseRanker load .ckpt files by default (FP16 docking, strict FP32 scoring). --joint-checkpoint PATH --score-checkpoint PATH override the config.\nGPU kernels compile automatically when needed and are cached.\nModels remain resident across targets. Batch checkpoints resume completed batches. --unbound-support [--unbound-num-confs 20 --unbound-scale 2.0 --unbound-atom-budget 128000] saves compatible NPZ ensembles with shared model weights."
             );
             return Ok(None);
         }
         if k == "--unbound-support" || k == "--unbound_support" {
             ensure!(!unbound_support, "duplicate --unbound-support");
             unbound_support = true;
-            continue;
-        }
-        if k == "--allow-compile" {
-            allow_compile = true;
             continue;
         }
         let k = match k.as_str() {
@@ -73,10 +63,6 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
                 "--source-root",
                 "--joint-checkpoint",
                 "--score-checkpoint",
-                "--score-precision",
-                "--pocket-precision",
-                "--pocket-predict-precision",
-                "--pocket-score-precision",
                 "--unbound-num-confs",
                 "--unbound-scale",
                 "--unbound-atom-budget"
@@ -174,7 +160,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
             .with_context(|| format!("invalid {k}"))?
             .unwrap_or(d))
     };
-    let mut options = Options::default();
+    let mut options = DockingOptions::default();
     options.num_conformations = number("--num_confs", 40)?;
     options.steps = number(
         "--steps",
@@ -234,42 +220,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
             != Some(true),
         "screening requires CUDA"
     );
-    ensure!(
-        get("--gpu").is_none() || get("--gpus").is_none(),
-        "choose --gpu or --gpus"
-    );
-    let gpus = if let Some(s) = get("--gpus").or_else(|| get("--gpu")) {
-        s.split(',')
-            .map(str::parse::<usize>)
-            .collect::<std::result::Result<Vec<_>, _>>()?
-    } else {
-        cfg.get("device")
-            .and_then(|v| v.get("gpus"))
-            .and_then(|v| v.as_array())
-            .context("missing GPU list")?
-            .iter()
-            .map(|v| {
-                v.as_integer()
-                    .context("invalid GPU ID")
-                    .and_then(|v| Ok(v.try_into()?))
-            })
-            .collect::<Result<Vec<_>>>()?
-    };
-    ensure!(
-        !gpus.is_empty() && gpus.iter().copied().collect::<HashSet<_>>().len() == gpus.len(),
-        "GPU IDs must be nonempty and unique"
-    );
-    ensure!(
-        gpus.iter().all(|&g| g <= u16::MAX as usize),
-        "GPU index exceeds device index range"
-    );
-    let precision = get("--precision").unwrap_or("fp16");
-    let (half, pure) = match precision {
-        "fp16" => (true, true),
-        "float16" => (true, false),
-        "float32" => (false, false),
-        _ => bail!("precision must be fp16, float16 or float32"),
-    };
+    let gpus = crate::gpu_ids(&cfg, get("--gpu"), get("--gpus"))?;
+    let precision = crate::precision(&cfg, get("--precision"))?;
     let format = get("--input-format").unwrap_or("dekois").parse()?;
     let root = expand(get("--data-root").context("--data-root is required")?);
     ensure!(root.is_dir(), "missing dataset root {}", root.display());
@@ -282,40 +234,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
         .transpose()?
         .unwrap_or_default();
     let target_encoding = cosmol_dock_model::scoring::TargetEncoding::from_config(&sc)?;
-    let score_precision = Some(
-        get("--score-precision")
-            .or_else(|| {
-                cfg.get("score")
-                    .and_then(|s| s.get("precision"))
-                    .and_then(|v| v.as_str())
-            })
-            .unwrap_or("fp32-strict")
-            .parse()?,
-    );
-    let mut metadata = json!({"implementation":IMPLEMENTATION,"scoring":target_encoding.protocol(),"ranker_aggregation":aggregation_protocol(aggregation),"input_format":format,"unbound_support":unbound_support,"options":options,"ligand_batch_size":ligand_batch,"pose_batch_policy":if auto_pose {"auto-memory-v1"}else{"fixed"},"precision":precision,"fusion":cosmol_dock_model::fused::mode().as_str(),"pocket_center_definition":"reference heavy-atom coordinate mean","docking":{"checkpoint":joint,"sha256":file_sha256(&joint)?,"config":jc},"ranker":{"checkpoint":ranker,"sha256":file_sha256(&ranker)?,"config":sc}});
-    let pocket_precision = PocketPrecisions::from_config(
-        &cfg,
-        get("--pocket-precision"),
-        get("--pocket-predict-precision"),
-        get("--pocket-score-precision"),
-    )?;
-    let pocket_checkpoint = if pocket_precision.needs_fp32() {
-        joint.with_extension("ckpt")
-    } else {
-        joint.clone()
+    let metadata = json!({"docking": {"config": jc}, "ranker": {"config": sc}});
+    let models = ModelConfig {
+        precision,
+        target_encoding,
+        ..ModelConfig::docking(joint, ranker)
     };
-    ensure!(
-        pocket_checkpoint.is_file(),
-        "missing original Joint checkpoint for strict FP32 pockets: {}; supply --joint-checkpoint with the original .ckpt",
-        pocket_checkpoint.display()
-    );
-    metadata["pocket"] = json!({"precision":pocket_precision,"checkpoint":pocket_checkpoint,"sha256":file_sha256(&pocket_checkpoint)?});
-    metadata["score_precision"] = serde_json::to_value(score_precision)?;
-    if let Some(options) = &unbound {
-        metadata["unbound_options"] = serde_json::to_value(options)?;
-    }
     Ok(Some(ScreeningConfig {
-        allow_compile,
         unbound,
         root,
         out,
@@ -326,21 +251,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
         ligand_batch,
         gpus,
         threads,
-        models: ModelConfig {
-            joint,
-            ranker: Some(ranker),
-            target_encoding,
-            ranker_precision: score_precision.unwrap(),
-            pocket_precision,
-            pocket_checkpoint: Some(pocket_checkpoint),
-            precision: if pure {
-                Precision::Fp16
-            } else if half {
-                Precision::MixedFp16
-            } else {
-                Precision::Fp32
-            },
-        },
+        models,
         auto_pose,
         metadata,
         aggregation,
@@ -348,11 +259,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> 
 }
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(config) = parse(args)? {
-        if config.allow_compile {
-            cosmol_dock_model::allow_compilation();
-            for &gpu in &config.gpus {
-                crate::warmup::once(&config.models, gpu);
-            }
+        for &gpu in &config.gpus {
+            crate::warmup::once(&config.models, gpu);
         }
         cosmol_dock_model::screening::run(config)?;
     }

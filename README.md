@@ -34,7 +34,9 @@ python scripts/dock.py -c config/dock_config.toml \
 
 The model predicts candidate binding sites and generates docking poses. The pose ranker orders the output SDF files under `./output/single/6fe5/`. Filenames contain the rank and score, such as `rank01_0.850.sdf`.
 
-To use the center of a reference ligand as the docking center, add `--use_ligand_center_as_pocket`. The ligand input must contain coordinates in the receptor's coordinate frame.
+To supply the pocket center directly, add `--use_pocket --pocket_description '[18.167,45.804,42.675]'`. Use three coordinates in angstroms in the receptor's coordinate frame. The example is the approximate center of the 6fe5 ligand.
+
+You can also supply a reference PDB, SDF or MOL2 file with `--use_pocket --pocket_description input/6fe5_ligand.sdf`, or use `--use_ligand_center_as_pocket` for the input ligand's heavy-atom centroid.
 
 ## Dock multiple complexes
 
@@ -55,7 +57,7 @@ python scripts/dock.py -c config/dock_config.toml \
 
 Each complex has its own output directory. Tasks are distributed across the GPUs selected in the configuration. Use `--input_dir` to prepend a common directory to relative input paths in the CSV.
 
-For supplied pockets, add a `pocket_description` column containing a PDB, SDF, or MOL2 path, then pass `--use_pocket`. Its heavy-atom centroid defines the docking center. Pass `--use_ligand_center_as_pocket` to use each input ligand's center instead.
+For supplied pockets, pass `--use_pocket` and add a `pocket_description` column. Each row can contain a reference file path or a quoted coordinate array such as `"[18.167,45.804,42.675]"`. The quotes keep all three coordinates in one CSV field.
 
 ## Generate ligand conformers
 

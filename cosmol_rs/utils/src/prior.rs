@@ -3,15 +3,20 @@ use nalgebra::{DMatrix, SymmetricEigen};
 use rand::Rng;
 use rand_distr::StandardNormal;
 
+#[derive(Debug)]
 pub struct HarmonicPrior {
     transform: DMatrix<f32>,
 }
 impl HarmonicPrior {
     pub fn new(graph: &AtomGraph) -> Self {
-        let n = graph.elements.len();
+        Self::from_edges(
+            graph.elements.len(),
+            graph.bonds.iter().map(|b| (b.src as usize, b.dst as usize)),
+        )
+    }
+    pub(crate) fn from_edges(n: usize, edges: impl Iterator<Item = (usize, usize)>) -> Self {
         let mut lap = DMatrix::<f32>::zeros(n, n);
-        for b in &graph.bonds {
-            let (s, d) = (b.src as usize, b.dst as usize);
+        for (s, d) in edges {
             lap[(s, s)] += 1.0;
             lap[(s, d)] -= 1.0;
         }
@@ -31,6 +36,20 @@ impl HarmonicPrior {
         }
         Self { transform }
     }
+    pub(crate) fn matrix(&self) -> &[f32] {
+        self.transform.as_slice()
+    }
+
+    pub(crate) fn from_matrix(n: usize, values: Vec<f32>) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            n.checked_mul(n) == Some(values.len()) && values.iter().all(|x| x.is_finite()),
+            "invalid harmonic prior matrix"
+        );
+        Ok(Self {
+            transform: DMatrix::from_vec(n, n, values),
+        })
+    }
+
     /// Free conformers use the unconditioned harmonic prior in conformer_utils.py.
     pub fn sample_unconditioned(&self, rng: &mut impl Rng) -> Vec<Point> {
         let n = self.transform.nrows();

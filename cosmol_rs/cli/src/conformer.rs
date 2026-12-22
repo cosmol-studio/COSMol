@@ -1,7 +1,7 @@
 //! Standalone, receptor-free conformation generation. Shares the screening engine.
 use super::{existing, expand};
-use anyhow::{Context, Result, bail, ensure};
-use cosmol_dock_model::{conformation::ConformerOptions, runtime::Timings};
+use anyhow::{Context, Result, ensure};
+use cosmol_dock_model::{COSMol, Timings, conformation::ConformerOptions};
 use cosmol_dock_utils::{chemistry, output};
 use serde::Deserialize;
 use serde_json::json;
@@ -18,7 +18,7 @@ Inputs: --ligand_description SMILES|FILE.sdf|FILE.mol2, or --ligand_csv FILE.csv
 CSV columns: ligand_name (optional), ligand_description (required)
 Options: --num_conformations 40 --steps 50 --flow_temperature 1.0
   --batch_size 32 --atom_budget 128000 --seed 42 --threads 8 --gpu 0
-  --precision fp16|float16|float32 --fusion fused|unfused
+  --precision fp16|fp32 --fusion fused|unfused
   --source-root PATH --joint-checkpoint PATH --no-add-hydrogens
 Hydrogens are added by default. --no-add-hydrogens uses input atoms as supplied,
 skipping both hydrogen removal and addition.
@@ -117,7 +117,6 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let started = Instant::now();
     let mut args = args.into_iter();
     let mut values = HashMap::new();
-    let mut allow_compile = true;
     let mut no_add_hydrogens = false;
     while let Some(key) = args.next() {
         match key.as_str() {
@@ -125,7 +124,6 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 println!("{HELP}");
                 return Ok(());
             }
-            "--allow-compile" => allow_compile = true,
             "--no-add-hydrogens" => no_add_hydrogens = true,
             _ => {
                 ensure!(
@@ -248,17 +246,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             .unwrap_or(1)
             .try_into()?,
     )?;
-    let precision = values
-        .get("--precision")
-        .map(String::as_str)
-        .or_else(|| cfg.get("precision").and_then(toml::Value::as_str))
-        .unwrap_or("fp16");
-    let (half, pure) = match precision {
-        "fp16" | "pure-float16" => (true, true),
-        "float16" => (true, false),
-        "float32" => (false, false),
-        _ => bail!("unsupported precision {precision}"),
-    };
+    let precision = cosmol_rs::precision(&cfg, values.get("--precision").map(String::as_str))?;
     let fusion = values
         .get("--fusion")
         .map(String::as_str)
@@ -266,9 +254,6 @@ pub fn run(args: Vec<String>) -> Result<()> {
         .unwrap_or("fused");
     if values.contains_key("--fusion") || std::env::var_os("COSMOL_FUSION").is_none() {
         cosmol_dock_model::fused::configure(cosmol_dock_model::fused::Mode::parse(fusion)?)?;
-    }
-    if allow_compile {
-        cosmol_dock_model::allow_compilation();
     }
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -280,7 +265,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             .unwrap_or("output/conformers"),
     );
     fs::create_dir_all(&out)?;
-    let mut runtime = None;
+    let mut model = None;
     let mut timings = Timings::default();
     let mut preprocess_seconds = 0.0;
     let mut load_seconds = 0.0;
@@ -309,26 +294,20 @@ pub fn run(args: Vec<String>) -> Result<()> {
         if inputs.is_empty() {
             continue;
         }
-        if runtime.is_none() {
+        if model.is_none() {
             let load = Instant::now();
             let mut models = cosmol_dock_model::ModelConfig::conformations(&joint);
-            models.precision = if pure {
-                cosmol_dock_model::Precision::Fp16
-            } else if half {
-                cosmol_dock_model::Precision::MixedFp16
-            } else {
-                cosmol_dock_model::Precision::Fp32
-            };
+            models.precision = precision;
             cosmol_rs::warmup::once(&models, gpu);
-            runtime = Some(models.load(gpu)?);
+            model = Some(COSMol::load(&models, gpu)?);
             load_seconds = load.elapsed().as_secs_f64();
         }
         let mut batch_options = options.clone();
         batch_options.seed = options.seed.wrapping_add((batch * batch_size) as u64);
-        let (predictions, timing) = runtime
+        let (predictions, timing) = model
             .as_ref()
             .unwrap()
-            .infer_conformations(&inputs, &batch_options)?;
+            .generate_conformers(&inputs, &batch_options)?;
         timings.accumulate(&timing);
         ensure!(
             predictions.len() == inputs.len(),
@@ -348,7 +327,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 out.clone()
             };
             output::write_conformers(&directory, input, &mut poses)?;
-            completed.push(json!({"name":name,"input":description,"atoms":input.ligand.graph.elements.len(),
+            completed.push(json!({"name":name,"input":description,"atoms":input.ligand.nodes().graph.elements.len(),
                 "heavy_atoms":input.heavy_indices.len(),"conformations":poses.len(),"directory":directory}));
             println!(
                 "Saved {} conformers -> {}",
@@ -360,7 +339,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     }
     let manifest = json!({"task":"conformer","status":if failures.is_empty(){"ok"}else{"failed"},
         "options":options,"batch_size":batch_size,"gpu":gpu,"precision":precision,
-        "fusion":cosmol_dock_model::fused::mode().as_str(),"weights":[joint],"compilation_allowed":allow_compile,
+        "fusion":cosmol_dock_model::fused::mode().as_str(),"weights":[joint],
         "alignment":"all-atoms-to-first/proper-rotation",
         "no_add_hydrogens":no_add_hydrogens,
         "preprocess_seconds":preprocess_seconds,"load_seconds":load_seconds,"output_seconds":output_seconds,

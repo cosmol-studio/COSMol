@@ -1,5 +1,5 @@
 use anyhow::Result;
-use cosmol_dock_utils::{Point, chemistry, prior::HarmonicPrior};
+use cosmol_dock_utils::{Point, chemistry};
 use cosmolkit::Molecule;
 use rand::{SeedableRng, rngs::StdRng};
 use std::path::Path;
@@ -12,22 +12,30 @@ fn standalone_input_matches_screening_explicit_h_graph_and_exports_all_atoms() -
         let heavy = chemistry::ligand_smiles(smiles)?;
         let screening = chemistry::unbound_smiles(smiles, &heavy)?;
         let input = chemistry::unbound_description(Path::new("."), smiles, false)?;
-        assert_eq!(input.ligand.graph.elements, screening.ligand.graph.elements);
-        assert_eq!(input.ligand.graph.centers, screening.ligand.graph.centers);
         assert_eq!(
-            input.ligand.graph.chirality,
-            screening.ligand.graph.chirality
+            input.ligand.nodes().graph.elements,
+            screening.ligand.nodes().graph.elements
+        );
+        assert_eq!(
+            input.ligand.nodes().graph.centers,
+            screening.ligand.nodes().graph.centers
+        );
+        assert_eq!(
+            input.ligand.nodes().graph.chirality,
+            screening.ligand.nodes().graph.chirality
         );
         assert_eq!(input.heavy_indices, screening.heavy_indices);
         assert_eq!(input.heavy_indices.len(), heavy.graph.elements.len());
-        assert!(!input.ligand.sdf_template.is_empty());
+        assert!(!input.ligand.nodes().sdf_template.is_empty());
         if smiles == "CCO" {
-            assert_eq!(input.ligand.graph.elements.len(), 9);
+            assert_eq!(input.ligand.nodes().graph.elements.len(), 9);
         }
-        let positions = HarmonicPrior::new(&input.ligand.graph)
-            .sample(&input.ligand.graph, &mut StdRng::seed_from_u64(42));
+        let positions = input
+            .ligand
+            .prior()
+            .sample(&input.ligand.nodes().graph, &mut StdRng::seed_from_u64(42));
         let path = directory.join("all-h.sdf");
-        chemistry::write_pose(&input.ligand, &positions, &path)?;
+        chemistry::write_pose(input.ligand.nodes(), &positions, &path)?;
         let read = Molecule::read_sdf_with_params(
             path.to_str().unwrap(),
             &cosmolkit::SdfReadParams {
@@ -40,9 +48,9 @@ fn standalone_input_matches_screening_explicit_h_graph_and_exports_all_atoms() -
                 .iter()
                 .map(|&z| z as i32)
                 .collect::<Vec<_>>(),
-            input.ligand.graph.elements
+            input.ligand.nodes().graph.elements
         );
-        assert_eq!(read.num_bonds() * 2, input.ligand.graph.bonds.len());
+        assert_eq!(read.num_bonds() * 2, input.ligand.bonds().rows.src.len());
         // A single ion at the origin has no stored 3D conformer in the reader.
         if positions.len() > 1 {
             for (written, expected) in read
@@ -74,13 +82,17 @@ fn standalone_input_matches_screening_explicit_h_graph_and_exports_all_atoms() -
             );
         }
         let file = chemistry::unbound_description(&directory, "all-h.sdf", false)?;
-        assert_eq!(file.ligand.graph.elements, input.ligand.graph.elements);
+        assert_eq!(
+            file.ligand.nodes().graph.elements,
+            input.ligand.nodes().graph.elements
+        );
     }
     let mol2 = "@<TRIPOS>MOLECULE\nethanol\n9 8 0 0 0\nSMALL\nNO_CHARGES\n\n@<TRIPOS>ATOM\n1 C1 0 0 0 C.3 1 LIG 0\n2 C2 1.5 0 0 C.3 1 LIG 0\n3 O1 2.8 0.4 0 O.3 1 LIG 0\n4 H1 -0.5 0.9 0 H 1 LIG 0\n5 H2 -0.5 -0.9 0 H 1 LIG 0\n6 H3 0 0 1 H 1 LIG 0\n7 H4 1.5 0 -1 H 1 LIG 0\n8 H5 1.5 -1 0 H 1 LIG 0\n9 H6 3.5 0.5 0 H 1 LIG 0\n@<TRIPOS>BOND\n1 1 2 1\n2 2 3 1\n3 1 4 1\n4 1 5 1\n5 1 6 1\n6 2 7 1\n7 2 8 1\n8 3 9 1\n";
     std::fs::write(directory.join("ethanol.MOL2"), mol2)?;
     assert_eq!(
         chemistry::unbound_description(&directory, "ethanol.MOL2", false)?
             .ligand
+            .nodes()
             .graph
             .elements
             .len(),
@@ -111,28 +123,27 @@ fn no_add_hydrogens_preserves_interleaved_and_incomplete_input_atoms() -> Result
         for description in [smiles, "input.sdf"] {
             let input = chemistry::unbound_description(&directory, description, true)?;
             assert_eq!(
-                input.ligand.graph.elements,
+                input.ligand.nodes().graph.elements,
                 source
                     .atomic_numbers()
                     .iter()
                     .map(|&z| z as i32)
                     .collect::<Vec<_>>()
             );
-            assert_eq!(input.ligand.graph.bonds.len(), source.num_bonds() * 2);
+            assert_eq!(input.ligand.bonds().rows.src.len(), source.num_bonds() * 2);
             for bond in source.bonds() {
                 assert!(
                     input
                         .ligand
-                        .graph
-                        .bonds
-                        .iter()
+                        .bonds()
+                        .edges()
                         .any(|b| b.src as usize == bond.begin().index()
                             && b.dst as usize == bond.end().index())
                 );
             }
             let output_path = directory.join("output.sdf");
             chemistry::write_pose(
-                &input.ligand,
+                input.ligand.nodes(),
                 &coordinates
                     .iter()
                     .map(|p| p.map(|v| v as f32))
@@ -154,6 +165,7 @@ fn no_add_hydrogens_preserves_interleaved_and_incomplete_input_atoms() -> Result
             assert_eq!(
                 chemistry::unbound_description(&directory, "input.sdf", false)?
                     .ligand
+                    .nodes()
                     .graph
                     .elements
                     .len(),
@@ -167,7 +179,7 @@ fn no_add_hydrogens_preserves_interleaved_and_incomplete_input_atoms() -> Result
         "@<TRIPOS>MOLECULE\nmethane\n5 4 0 0 0\nSMALL\nNO_CHARGES\n\n@<TRIPOS>ATOM\n1 H1 1 0 0 H 1 LIG 0\n2 C1 0 0 0 C.3 1 LIG 0\n3 H2 0 1 0 H 1 LIG 0\n4 H3 0 0 1 H 1 LIG 0\n5 H4 -1 -1 -1 H 1 LIG 0\n@<TRIPOS>BOND\n1 2 1 1\n2 2 3 1\n3 2 4 1\n4 2 5 1\n",
     )?;
     let input = chemistry::unbound_description(&directory, "input.mol2", true)?;
-    assert_eq!(input.ligand.graph.elements, [1, 6, 1, 1, 1]);
+    assert_eq!(input.ligand.nodes().graph.elements, [1, 6, 1, 1, 1]);
     assert_eq!(input.heavy_indices, [1]);
     std::fs::remove_dir_all(directory)?;
     Ok(())

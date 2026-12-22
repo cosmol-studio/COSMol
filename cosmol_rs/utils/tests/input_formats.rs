@@ -73,8 +73,10 @@ fn sdf_features_follow_default_hydrogen_removal_before_stereo() -> Result<()> {
     let smiles = "N[C@@H](C)C(=O)O";
     let heavy = chemistry::ligand_smiles(smiles)?;
     let full = chemistry::unbound_smiles(smiles, &heavy)?;
-    let coords = HarmonicPrior::new(&full.ligand.graph)
-        .sample(&full.ligand.graph, &mut StdRng::seed_from_u64(17));
+    let coords = full
+        .ligand
+        .prior()
+        .sample(&full.ligand.nodes().graph, &mut StdRng::seed_from_u64(17));
     let mol = cosmolkit::Molecule::from_smiles(smiles)?
         .with_hydrogens()?
         .with_only_3d_conformer(coords.iter().map(|p| p.map(f64::from)).collect())?;
