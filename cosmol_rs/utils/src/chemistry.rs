@@ -351,6 +351,11 @@ pub fn ligand(path: &Path) -> Result<Ligand> {
     };
     ligand_with_template(&mol, true)
 }
+/// Prepare a docking ligand directly from an SDF record.
+pub fn ligand_from_sdf(text: &str) -> Result<Ligand> {
+    ligand_with_template(&Molecule::from_sdf(text)?, true)
+}
+
 fn ligand_with_template(mol: &Molecule, require_coords: bool) -> Result<Ligand> {
     let graph = heavy_graph_mode(mol, true, require_coords)?;
     let params = cosmolkit::RemoveHsParams {
@@ -453,13 +458,20 @@ pub fn pocket_center(path: &Path) -> Result<Point> {
 
 pub fn protein(path: &Path) -> Result<Protein> {
     let raw = fs::read_to_string(path)?;
+    let is_cif = path
+        .extension()
+        .is_some_and(|v| v.eq_ignore_ascii_case("cif") || v.eq_ignore_ascii_case("mmcif"));
+    protein_from_text(&raw, is_cif)
+}
+
+fn normalize_pdb(raw: &str) -> String {
     let mut text = String::with_capacity(raw.len());
     for line in raw.lines() {
         if line.starts_with("HETATM") && line.contains("HOH") {
             continue;
         }
         if (line.starts_with("ATOM  ") || line.starts_with("HETATM")) && line.len() >= 78 {
-            let e = line[76..78].trim();
+            let e = line.get(76..78).unwrap_or_default().trim();
             if e.len() == 2 && e.bytes().all(|c| c.is_ascii_uppercase()) {
                 text.push_str(&line[..76]);
                 let mut chars = e.chars();
@@ -473,11 +485,29 @@ pub fn protein(path: &Path) -> Result<Protein> {
         text.push_str(line);
         text.push('\n');
     }
-    let is_cif = path.extension().is_some_and(|v| v == "cif");
-    let structure = if is_cif {
-        BioStructure::from_mmcif(&text)?
+    text
+}
+
+/// Prepare a receptor from PDB or mmCIF text.
+pub fn protein_from_text(raw: &str, is_cif: bool) -> Result<Protein> {
+    let (structure, bio) = if is_cif {
+        // mmCIF columns are named fields and may appear in any order.
+        let structure = BioStructure::from_mmcif(raw)?
+            .with_selection(&cosmolkit::BioSelection::from_cid("//*/(!HOH)")?)?;
+        let bio = structure.protein()?;
+        (structure, bio)
     } else {
-        BioStructure::from_pdb(&text)?
+        let text = normalize_pdb(raw);
+        let atom_text = text
+            .lines()
+            .filter(|l| l.starts_with("ATOM  "))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        (
+            BioStructure::from_pdb(&text)?,
+            BioProtein::from_pdb(&atom_text)?,
+        )
     };
     let molecule = structure.to_molecule_with_params(&cosmolkit::BioMoleculeParams {
         sanitize: false,
@@ -485,17 +515,6 @@ pub fn protein(path: &Path) -> Result<Protein> {
         proximity_bonding: true,
         ..Default::default()
     })?;
-    let atom_text = text
-        .lines()
-        .filter(|l| l.starts_with("ATOM  "))
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    let bio = if is_cif {
-        structure.protein()?
-    } else {
-        BioProtein::from_pdb(&atom_text)?
-    };
     let mut bp = Vec::new();
     let mut ba = Vec::new();
     let mut br = Vec::new();

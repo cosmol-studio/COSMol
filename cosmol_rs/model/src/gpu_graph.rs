@@ -756,7 +756,7 @@ impl GpuDockingGraph {
                 arg!(self.edge_counts),
                 out!(self.offsets),
                 out!(self.totals),
-                self.poses,
+                self.poses as u32,
             );
         }
         let bytes = c

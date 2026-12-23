@@ -220,12 +220,12 @@ pub fn batch_prefix(
     edge_counts: &KT<i32>,
     offsets: &mut [i32],
     totals: &mut [i32],
-    #[comptime] poses: usize,
+    poses: u32,
 ) {
     if UNIT_POS == 0 {
         let mut n = 0i32;
         let mut e = 0i32;
-        for p in 0..poses {
+        for p in 0..poses as usize {
             offsets[p * 2] = n;
             offsets[p * 2 + 1] = e;
             n += counts[p];

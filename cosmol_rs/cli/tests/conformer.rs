@@ -151,7 +151,13 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         ]);
         cmd
     };
+    let default = invoke(&out.join("on-demand"))
+        .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
+        .output()?;
+    ensure!(!String::from_utf8_lossy(&default.stderr).contains("Preparing GPU kernels"));
+    successful(default)?;
     let first = invoke(&single)
+        .arg("--warmup")
         .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
         .output()?;
     let first_log = String::from_utf8_lossy(&first.stderr);
@@ -186,6 +192,7 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     // Repeating the same input reuses its populated cache.
     let cached = out.join("cached");
     let cached_output = invoke(&cached)
+        .arg("--warmup")
         .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
         .output()?;
     ensure!(
@@ -198,6 +205,11 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     );
     successful(cached_output)?;
     for i in 0..40 {
+        ensure!(
+            fs::read(single.join(format!("{i}.sdf")))?
+                == fs::read(out.join("on-demand").join(format!("{i}.sdf")))?,
+            "warmup changed coordinates"
+        );
         ensure!(
             fs::read(single.join(format!("{i}.sdf")))?
                 == fs::read(cached.join(format!("{i}.sdf")))?,

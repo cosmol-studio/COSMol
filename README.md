@@ -1,5 +1,10 @@
 # COSMol
 
+> [!TIP]
+> **[Try COSMol online →](https://platform.cosmol.net/)**
+>
+> Get started in your browser without installing COSMol locally.
+
 COSMol provides protein–ligand docking, ligand conformer generation, and virtual screening with optional unbound conformer support. See the [reproduction guide](reproduce/README.md) for dataset-specific experiments and evaluation.
 
 ## Setup
