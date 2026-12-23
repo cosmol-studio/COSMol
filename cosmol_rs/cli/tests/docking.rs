@@ -3,6 +3,24 @@ use cosmol_dock_utils::{DockingTask, PocketMode, prepare_tasks};
 use std::{path::Path, sync::Arc};
 
 #[test]
+fn warmup_is_an_inference_option() -> Result<()> {
+    let cli = env!("CARGO_BIN_EXE_cosmol_rs");
+    for command in ["dock", "screen", "conformer"] {
+        let result = std::process::Command::new(cli)
+            .args([command, "--warmup", "--help"])
+            .output()?;
+        assert!(result.status.success());
+        assert!(String::from_utf8(result.stdout)?.contains("--warmup"));
+    }
+    let result = std::process::Command::new(cli)
+        .args(["prepare", "--warmup"])
+        .output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stderr)?.contains("unknown argument --warmup"));
+    Ok(())
+}
+
+#[test]
 fn stage_shared_resources_before_batching() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/data");
     let tasks = ["first", "second"].map(|name| DockingTask {

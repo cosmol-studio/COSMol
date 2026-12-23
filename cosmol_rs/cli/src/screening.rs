@@ -16,15 +16,23 @@ fn existing(root: &Path, path: &str) -> Result<PathBuf> {
         .canonicalize()
         .map_err(Into::into)
 }
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfig>> {
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConfig, bool)>> {
     let mut vals = HashMap::new();
     let mut unbound_support = false;
+    let mut warmup = false;
     while let Some(k) = args.next() {
         if matches!(k.as_str(), "-h" | "--help") {
             println!(
                 "cosmol screen -c config/dock_config.toml --data-root DATA --input-format dekois|dudez --out_dir OUTPUT [--target TARGET]\nOptions: --gpu 0 | --gpus 0,1 --num_confs 40 --ligand_batch_size 32 --pose_batch_size N (default: memory-bounded, up to 640) --steps 50 --max-ligands N --seed 42 --threads 8 --precision fp16|fp32 --source-root PATH --fusion fused|unfused\nWeights: Joint and PoseRanker load .ckpt files by default (FP16 docking, strict FP32 scoring). --joint-checkpoint PATH --score-checkpoint PATH override the config.\nGPU kernels compile automatically when needed and are cached.\nModels remain resident across targets. Batch checkpoints resume completed batches. --unbound-support [--unbound-num-confs 20 --unbound-scale 2.0 --unbound-atom-budget 128000] saves compatible NPZ ensembles with shared model weights."
             );
+            println!(
+                "  --warmup  Run full GPU warmup before inference (default: compile on demand)."
+            );
             return Ok(None);
+        }
+        if k == "--warmup" {
+            warmup = true;
+            continue;
         }
         if k == "--unbound-support" || k == "--unbound_support" {
             ensure!(!unbound_support, "duplicate --unbound-support");
@@ -240,27 +248,32 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<ScreeningConfi
         target_encoding,
         ..ModelConfig::docking(joint, ranker)
     };
-    Ok(Some(ScreeningConfig {
-        unbound,
-        root,
-        out,
-        format,
-        target: get("--target").map(str::to_string),
-        max,
-        options,
-        ligand_batch,
-        gpus,
-        threads,
-        models,
-        auto_pose,
-        metadata,
-        aggregation,
-    }))
+    Ok(Some((
+        ScreeningConfig {
+            unbound,
+            root,
+            out,
+            format,
+            target: get("--target").map(str::to_string),
+            max,
+            options,
+            ligand_batch,
+            gpus,
+            threads,
+            models,
+            auto_pose,
+            metadata,
+            aggregation,
+        },
+        warmup,
+    )))
 }
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
-    if let Some(config) = parse(args)? {
-        for &gpu in &config.gpus {
-            crate::warmup::once(&config.models, gpu);
+    if let Some((config, warmup)) = parse(args)? {
+        if warmup {
+            for &gpu in &config.gpus {
+                crate::warmup::once(&config.models, gpu)?;
+            }
         }
         cosmol_dock_model::screening::run(config)?;
     }

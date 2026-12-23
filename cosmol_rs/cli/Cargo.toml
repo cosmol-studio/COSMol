@@ -11,8 +11,8 @@ rust-version.workspace = true
 validation = ["cosmol-dock-model/validation"]
 
 [dependencies]
-cosmol-dock-utils = { version = "0.1.0-rc.2", path = "../utils" }
-cosmol-dock-model = { version = "0.1.0-rc.2", path = "../model" }
+cosmol-dock-utils = { version = "0.1.0-rc.3", path = "../utils" }
+cosmol-dock-model = { version = "0.1.0-rc.3", path = "../model" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

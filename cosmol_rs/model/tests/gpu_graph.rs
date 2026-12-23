@@ -306,3 +306,40 @@ fn conformer_graph_matches_cpu_in_both_precisions() -> anyhow::Result<()> {
     compare(plan.build_tensor::<f32>(coords, 8.0, 999)?, &expected);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires CUDA; COSMOL_GPU defaults to 6"]
+fn batch_prefix_uses_active_poses_after_resize() -> anyhow::Result<()> {
+    cosmol_dock_model::allow_compilation();
+    cosmol_dock_model::initialize();
+    let gpu = std::env::var("COSMOL_GPU").unwrap_or("6".into()).parse()?;
+    let cases = [synthetic(1), synthetic(37)];
+    let inputs = cases
+        .iter()
+        .map(prepared)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let batch = DockingBatch::collate(inputs)?.into_device(gpu);
+    let mut plan = GpuDockingGraph::new(batch.graph().clone(), &[0], &Device::cuda(gpu))?;
+    let expected = cases
+        .iter()
+        .map(|(l, p)| {
+            DockingGraphBuilder::new(&l.graph, &p.graph).build(
+                &SpatialIndex::new(&p.graph.positions, 8.),
+                &l.graph.positions,
+                8.,
+                999,
+            )
+        })
+        .collect::<Vec<_>>();
+    // A short tail must not scan unused entries in the previous, larger buffers.
+    for n in [40, 1, 7, 16, 39, 2, 40] {
+        let ids = (0..n).map(|i| i % 2).collect::<Vec<_>>();
+        plan.reconfigure(&ids)?;
+        let graphs = ids.iter().map(|&i| expected[i].clone()).collect::<Vec<_>>();
+        let positions = || ids.iter().map(|&i| cases[i].0.graph.positions.as_slice());
+        let reference = Graph::batch(&graphs);
+        compare(plan.build(positions(), 8., 999)?, &reference);
+        compare(plan.build_fp32(positions(), 8., 999)?, &reference);
+    }
+    Ok(())
+}

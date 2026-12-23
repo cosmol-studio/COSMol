@@ -69,6 +69,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
     let mut values = HashMap::new();
     let mut given = false;
     let mut center_ligand = false;
+    let mut warmup = false;
     while let Some(key) = args.next() {
         match key.as_str() {
             "--help" | "-h" => {
@@ -76,8 +77,14 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
                 println!(
                     "cosmol {command} -c config/dock_config.toml\nDocking: --protein_path PROTEIN.pdb --ligand_description FILE.sdf|FILE.mol2|SMILES --out_dir OUTPUT\nOptions: --gpu 0 | --gpus 0,1\n  --batch_size 1 (complexes per GPU batch) --pose_batch_size 40\n  --num_conformations 40 --steps 50 --seed 42 --threads 8\n  --precision fp16|fp32\n  --fusion fused|unfused --source-root DATA\n  --joint-checkpoint PATH --score-checkpoint PATH\n  --use_pocket --pocket_description REFERENCE.sdf|'[x,y,z]' (angstroms)\n  --use_ligand_center_as_pocket\n  --protein_ligand_csv TASKS.csv --prepared INPUT.csm\nprepare: --output OUTPUT.csm\nGPU kernels compile automatically when needed and are cached."
                 );
+                if !prepare {
+                    println!(
+                        "  --warmup  Run full GPU warmup before inference (default: compile on demand)."
+                    );
+                }
                 return Ok(());
             }
+            "--warmup" if !prepare => warmup = true,
             "--use_pocket" => given = true,
             "--use_ligand_center_as_pocket" => center_ligand = true,
             _ => {
@@ -242,6 +249,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
     let manifest_seconds = prep_started.elapsed().as_secs_f64();
     let runner = DockingRunner {
         gpus: &gpus,
+        warmup,
         batch_size,
         threads,
         opts: &opts,
@@ -370,6 +378,7 @@ fn model_config(
 
 struct DockingRunner<'a> {
     gpus: &'a [usize],
+    warmup: bool,
     batch_size: usize,
     threads: usize,
     opts: &'a DockingOptions,
@@ -497,10 +506,12 @@ impl DockingRunner<'_> {
             ensure!(gpu < visible, "GPU {gpu} unavailable ({visible} visible)");
         }
         fs::create_dir_all(out)?;
-        let start_load = Instant::now();
-        for &gpu in gpus {
-            cosmol_rs::warmup::once(models, gpu);
+        if self.warmup {
+            for &gpu in gpus {
+                cosmol_rs::warmup::once(models, gpu)?;
+            }
         }
+        let start_load = Instant::now();
         let cancelled = AtomicBool::new(false);
         let (tx, rx) = bounded::<BatchJob>(gpus.len());
         let run = |gpu: usize, jobs: Receiver<BatchJob>| -> Result<WorkerReport> {

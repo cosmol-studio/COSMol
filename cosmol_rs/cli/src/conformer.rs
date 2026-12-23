@@ -19,6 +19,7 @@ CSV columns: ligand_name (optional), ligand_description (required)
 Options: --num_conformations 40 --steps 50 --flow_temperature 1.0
   --batch_size 32 --atom_budget 128000 --seed 42 --threads 8 --gpu 0
   --precision fp16|fp32 --fusion fused|unfused
+  --warmup  Run full GPU warmup before inference (default: compile on demand).
   --source-root PATH --joint-checkpoint PATH --no-add-hydrogens
 Hydrogens are added by default. --no-add-hydrogens uses input atoms as supplied,
 skipping both hydrogen removal and addition.
@@ -118,6 +119,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let mut args = args.into_iter();
     let mut values = HashMap::new();
     let mut no_add_hydrogens = false;
+    let mut warmup = false;
     while let Some(key) = args.next() {
         match key.as_str() {
             "--help" | "-h" => {
@@ -125,6 +127,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 return Ok(());
             }
             "--no-add-hydrogens" => no_add_hydrogens = true,
+            "--warmup" => warmup = true,
             _ => {
                 ensure!(
                     matches!(
@@ -295,10 +298,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
             continue;
         }
         if model.is_none() {
-            let load = Instant::now();
             let mut models = cosmol_dock_model::ModelConfig::conformations(&joint);
             models.precision = precision;
-            cosmol_rs::warmup::once(&models, gpu);
+            if warmup {
+                cosmol_rs::warmup::once(&models, gpu)?;
+            }
+            let load = Instant::now();
             model = Some(COSMol::load(&models, gpu)?);
             load_seconds = load.elapsed().as_secs_f64();
         }
