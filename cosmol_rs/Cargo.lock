@@ -1426,7 +1426,7 @@ checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cosmol-dock-model"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "anyhow",
  "burn",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "cosmol-dock-utils"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "anyhow",
  "cosmol-dock-utils",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "cosmol_rs"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 dependencies = [
  "anyhow",
  "buildid",
