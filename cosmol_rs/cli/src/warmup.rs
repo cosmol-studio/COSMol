@@ -45,6 +45,7 @@ fn prepare(config: &ModelConfig, gpu: usize) -> Result<()> {
     let model = COSMol::load(config, gpu)?;
     let sample = synthetic_complex(4, 64)?;
     if config.ranker.is_some() {
+        model.warmup_ranker_binops()?;
         let one_step = DockingOptions {
             steps: 1,
             ..Default::default()
