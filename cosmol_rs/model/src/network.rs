@@ -343,6 +343,7 @@ pub struct JointModel {
     pub device: Device,
     fp16: bool,
     backbone: Backbone,
+    pocket_backbone: Option<Backbone>,
     atomic: Tensor<2>,
     chiral: Tensor<2>,
     ligand: Tensor<2>,
@@ -377,7 +378,30 @@ pub struct DockOutput {
 impl JointModel {
     pub(crate) fn load(w: &mut Weights) -> Result<Self> {
         let fp16 = w.fp16;
+        let mma_k = w.mma_k;
+        // Load both pocket tasks directly from FP32 weights. In full FP32
+        // mode they reuse the same backbone as docking and conformer generation.
+        w.fp16 = false;
+        w.mma_k = 0;
+        let pocket_backbone = if fp16 {
+            w.prepared_prefix = "pocket.";
+            let backbone = Backbone::load(w, 8, 8.0)?;
+            w.prepared_prefix = "";
+            Some(backbone)
+        } else {
+            None
+        };
+        let pocket_atom = w.tensor("model.pocket_atom_type.weight")?;
+        let pocket_res = w.tensor("model.pocket_residue_type.weight")?;
+        let pocket_edge = w.tensor("model.pocket_edge_type.weight")?;
+        let pocket_out = Linear::load(w, "model.pocket_output.output_layer")?;
+        let rank_atom = w.tensor("model.pocket_ranker_atom_encoder.atomic_num_emb.weight")?;
+        let rank_edge = w.tensor("model.pocket_ranker_edge_type.weight")?;
+        let rank_out = Mlp::load(w, "model.pocket_ranker_output.score")?;
+        w.fp16 = fp16;
+        w.mma_k = mma_k;
         let m = Self {
+            pocket_backbone,
             conf: ConformationHead::load(w)?,
             device: w.device.clone(),
             fp16,
@@ -391,13 +415,13 @@ impl JointModel {
             time_linear: Linear::load(w, "model.atom_encoder.n_step_liner")?,
             edge: w.tensor("model.edge_encoder.bond_type_emb.weight")?,
             edge_chiral: w.tensor("model.edge_encoder.edge_chirality_feat_emb.weight")?,
-            pocket_atom: w.tensor("model.pocket_atom_type.weight")?,
-            pocket_res: w.tensor("model.pocket_residue_type.weight")?,
-            pocket_edge: w.tensor("model.pocket_edge_type.weight")?,
-            pocket_out: Linear::load(w, "model.pocket_output.output_layer")?,
-            rank_atom: w.tensor("model.pocket_ranker_atom_encoder.atomic_num_emb.weight")?,
-            rank_edge: w.tensor("model.pocket_ranker_edge_type.weight")?,
-            rank_out: Mlp::load(w, "model.pocket_ranker_output.score")?,
+            pocket_atom,
+            pocket_res,
+            pocket_edge,
+            pocket_out,
+            rank_atom,
+            rank_edge,
+            rank_out,
             dock_out: Linear::load(w, "model.dock_output.output_layer")?,
             dock_mlp: Mlp::load(w, "model.dock_output.output_mlp")?,
             axis0: Linear::load(w, "model.dock_output.rotation_axis_0")?,
@@ -473,50 +497,22 @@ impl JointModel {
         }
     }
     pub fn pocket(&self, g: &Graph) -> Tensor<2> {
-        let gg = GpuGraph::upload(g, &self.device, self.fp16);
-        let (_, v) = if self.fp16 && crate::fused::enabled() {
-            self.backbone.fused_forward(
-                &gg,
-                8,
-                self.pocket_atom.clone(),
-                self.pocket_res.clone(),
-                self.atomic.clone(),
-                self.atomic.clone(),
-                self.task.clone(),
-                self.pocket_edge.clone(),
-                self.pocket_edge.clone(),
-                0,
-            )
-        } else {
-            let x = embed(&self.pocket_atom, gg.x.clone())
-                + embed(&self.pocket_res, gg.chirality.clone());
-            let e = embed(&self.pocket_edge, gg.types.clone());
-            self.backbone.forward(x, e, &gg, 8)
-        };
+        let gg = GpuGraph::upload(g, &self.device, false);
+        let x =
+            embed(&self.pocket_atom, gg.x.clone()) + embed(&self.pocket_res, gg.chirality.clone());
+        let e = embed(&self.pocket_edge, gg.types.clone());
+        let backbone = self.pocket_backbone.as_ref().unwrap_or(&self.backbone);
+        let (_, v) = backbone.forward(x, e, &gg, 8);
         self.pocket_out
             .vector(v.select(0, gg.ligand))
             .squeeze_dim(2)
     }
     pub fn rank(&self, g: &Graph) -> Tensor<2> {
-        let gg = GpuGraph::upload(g, &self.device, self.fp16);
-        let (x, _) = if self.fp16 && crate::fused::enabled() {
-            self.backbone.fused_forward(
-                &gg,
-                8,
-                self.rank_atom.clone(),
-                self.rank_atom.clone(),
-                self.atomic.clone(),
-                self.atomic.clone(),
-                self.task.clone(),
-                self.rank_edge.clone(),
-                self.rank_edge.clone(),
-                1,
-            )
-        } else {
-            let x = embed(&self.rank_atom, gg.x.clone());
-            let e = embed(&self.rank_edge, gg.types.clone());
-            self.backbone.forward(x, e, &gg, 8)
-        };
+        let gg = GpuGraph::upload(g, &self.device, false);
+        let x = embed(&self.rank_atom, gg.x.clone());
+        let e = embed(&self.rank_edge, gg.types.clone());
+        let backbone = self.pocket_backbone.as_ref().unwrap_or(&self.backbone);
+        let (x, _) = backbone.forward(x, e, &gg, 8);
         self.rank_out.forward(x.select(0, gg.ligand))
     }
     pub(crate) fn dock(&self, gg: GpuGraph, time: f32) -> DockOutput {

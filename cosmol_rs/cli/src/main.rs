@@ -622,7 +622,7 @@ impl DockingRunner<'_> {
                     .to_string(),
             ],
             scoring: workers[0].scoring.clone(),
-            pocket: serde_json::json!({"precision":models.precision.pocket_protocol(),"checkpoint":models.joint}),
+            pocket: serde_json::json!({"precision":Precision::pocket_protocol(),"checkpoint":models.joint}),
             preprocess_seconds,
             load_seconds,
             total_seconds: started.elapsed().as_secs_f64(),

@@ -2,7 +2,7 @@
 
 This guide describes COSMol docking and virtual-screening experiments on the supplied benchmark manifests. For environment setup, model weights, and general inference, see the [usage guide](../README.md).
 
-Run all commands from the repository root. Configure the model checkpoint paths and GPUs in the configurations linked from the usage guide. The commands below use 40 docking poses, 50 updates, FP16 docking, and strict FP32 pose ranking with TF32 disabled.
+Run all commands from the repository root. Configure the model checkpoint paths and GPUs in the configurations linked from the usage guide. The commands below use 40 docking poses, 50 updates and FP16 docking. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled.
 
 ## Docking datasets
 

@@ -227,7 +227,7 @@ if __name__ == "__main__":
                 task["ligand_description"] = os.path.join(base_dir, task["ligand_description"])
 
     precision = torch.float16 if args.precision == "float16" else torch.float32
-    print(f"Docking precision: {precision}; pose ranking: float32 (TF32 disabled)")
+    print(f"Docking precision: {precision}; pocket prediction, pocket ranking and pose ranking: float32 (TF32 disabled)")
 
     if args.device.use_cpu or len(args.device.gpus) == 1 or len(tasks) == 1:
         device = torch.device(

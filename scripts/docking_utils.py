@@ -132,6 +132,10 @@ def _load_models_once(
 
     docking_model = _get_cached_model(docking_cfg, device)
 
+    if pocket == "blind" or calculate_score:
+        torch.set_float32_matmul_precision("highest")
+        torch.backends.cudnn.allow_tf32 = False
+
     if pocket == "blind":
         assert pocket_cfg is not None, (
             "pocket_cfg must be provided when pocket is 'blind'"
@@ -146,8 +150,6 @@ def _load_models_once(
         assert pose_ranker_cfg is not None, (
             "score_cfg must be provided when calculate_score is True"
         )
-        torch.set_float32_matmul_precision("highest")
-        torch.backends.cudnn.allow_tf32 = False
         score_model = _get_cached_model(pose_ranker_cfg, device).float()
 
 
@@ -186,14 +188,8 @@ def pred_confs(
         pose_ranker_cfg=pose_ranker_cfg,
     )
 
-    autocast_enabled = device.type == "cuda" and precision == torch.float16
-    with torch.amp.autocast(
-        device_type=device.type,
-        dtype=torch.float16,
-        enabled=autocast_enabled,
-    ):
-
-        if pocket == "blind":
+    if pocket == "blind":
+        with torch.amp.autocast(device_type=device.type, enabled=False), torch.no_grad():
             backbone_list = [
                 data[1]
                 .to_backbone_graph()
@@ -205,8 +201,7 @@ def pred_confs(
                 for data in datalist
             ]
             backbone_batch = Batch.from_data_list(backbone_list).to(device)
-            with torch.no_grad():
-                vec_to_pocket_all = pocket_model(backbone_batch, task="pocket_pred")
+            vec_to_pocket_all = pocket_model(backbone_batch, task="pocket_pred")
 
             cb_batch_all = backbone_batch.batch[backbone_batch.CB_mask]
             points_all = backbone_batch.pos[backbone_batch.CB_mask] + vec_to_pocket_all
@@ -239,9 +234,13 @@ def pred_confs(
                 ],
             ).to(device)
 
-            with torch.no_grad():
-                score_all = pocket_score_model(ranker_batch, task="pocket_ranker")
+            score_all = pocket_score_model(ranker_batch, task="pocket_ranker")
 
+    with torch.amp.autocast(
+        device_type=device.type,
+        dtype=torch.float16,
+        enabled=device.type == "cuda" and precision == torch.float16,
+    ):
         datalist = [
             (ligand.to(device), protein.to(device))
             for ligand, protein in datalist

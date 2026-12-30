@@ -23,7 +23,7 @@ curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz" -o ckpt/checkpoints
 
 Select your GPUs in [config/dock_config.toml](config/dock_config.toml). The default is GPU 0 with 40 poses per ligand.
 
-Docking uses FP16 by default. Pose ranking uses FP32 with TF32 disabled, independently of the docking precision.
+Docking uses FP16 by default. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled.
 
 ## Dock one complex
 

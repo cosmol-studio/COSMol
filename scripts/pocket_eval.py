@@ -162,6 +162,8 @@ def main():
         raise FileNotFoundError(f"Set raw_protein_root to the original {split} proteins: {raw_protein_root}")
 
     device = torch.device(args.device)
+    torch.set_float32_matmul_precision("highest")
+    torch.backends.cudnn.allow_tf32 = False
     out_dir = (args.out_dir.expanduser() if args.out_dir is not None else
                Path('./output') / 'pocket_eval' / datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
     out_dir.mkdir(parents=True, exist_ok=False)

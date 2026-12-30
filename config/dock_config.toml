@@ -1,5 +1,5 @@
 num_conformations = 40
-precision = "float16" # Docking: float32 or float16. Pose ranking always uses strict FP32.
+precision = "float16" # Applies to docking. Both pocket tasks and pose ranking use strict FP32.
 
 [device]
 use_cpu = false

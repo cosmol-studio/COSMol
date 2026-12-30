@@ -9,8 +9,8 @@ Choose a package using `uname -m`. Both builds target glibc 2.35 or newer and re
 <!-- linux-release:start -->
 | Architecture | Download | Validation |
 |---|---|---|
-| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.4/cosmol-v0.1.0-rc.4-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
-| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.4/cosmol-v0.1.0-rc.4-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
+| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.5/cosmol-v0.1.0-rc.5-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
+| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.5/cosmol-v0.1.0-rc.5-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
 
 Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nvvm/libdevice/libdevice.10.bc`. If COSMol cannot locate the toolkit, set `CUDA_PATH` to its installation directory.
 
@@ -19,14 +19,14 @@ Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nv
 Run these commands in a fresh directory. `uname -m` selects the package for your CPU.
 
 ```bash
-curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.4/cosmol-v0.1.0-rc.4-linux-$(uname -m).tar.gz \
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.5/cosmol-v0.1.0-rc.5-linux-$(uname -m).tar.gz \
   -o cosmol.tar.gz &&
 tar -xzf cosmol.tar.gz &&
 cd cosmol &&
-./cosmol -V | grep -Fx "cosmol 0.1.0-rc.4"
+./cosmol -V | grep -Fx "cosmol 0.1.0-rc.5"
 ```
 
-The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.4/SHA256SUMS).
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.5/SHA256SUMS).
 <!-- linux-release:end -->
 
 ### Download the model weights
@@ -52,7 +52,7 @@ printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d 
 
 COSMol predicts the binding site, generates 40 poses over 50 steps and ranks the poses. Open `output/complex_0/` for the ranked SDF files and `scores.csv`. The file `output/run.json` records the settings and timings.
 
-GPU kernels compile on demand by default. Later runs reuse compatible cached kernels. Use `--gpu 1` to change the default device from GPU 0, or edit `config/dock_config.toml`. By default, docking, pocket prediction and conformer generation use FP16. Pose ranking always uses strict FP32 with TF32 disabled. Use `--precision fp32` for FP32 throughout `dock`, `screen` or `conformer`, or set `precision = "fp32"` in the configuration file.
+GPU kernels compile on demand by default. Later runs reuse compatible cached kernels. Use `--gpu 1` to change the default device from GPU 0, or edit `config/dock_config.toml`. Docking and conformer generation use FP16 by default. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled. Use `--precision fp32` for FP32 throughout `dock`, `screen` or `conformer`, or set `precision = "fp32"` in the configuration file.
 
 GPU graph construction supports up to 1,000 atoms per ligand, including explicit hydrogens when present.
 

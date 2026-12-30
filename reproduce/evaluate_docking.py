@@ -265,7 +265,7 @@ if __name__ == "__main__":
         print("the top5 rmsd median:", torch.nanmedian(rmsd_top5_min))
 
     if PB_valids.shape[0] > 0:
-        print("PoseBusters valid:", torch.sum(PB_valids.all(dim=-1)).item(), "/", num_complexes, "(", torch.sum(PB_valids.all(dim=-1)).item() / num_complexes * 100, "%)")
+        print("PoseBusters all checks passed (including RMSD ≤ 2 Å):", torch.sum(PB_valids.all(dim=-1)).item(), "/", num_complexes, "(", torch.sum(PB_valids.all(dim=-1)).item() / num_complexes * 100, "%)")
         PB_failed_count = torch.sum(~PB_valids, dim=0)
         for i, flag in enumerate(PB_failed_count):
             print(f"{flag} - {FAIL_RULES[i]}")

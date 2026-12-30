@@ -371,7 +371,7 @@ if __name__ == "__main__":
     print("the top5 rmsd perfect:", torch.nanmean(rmsd_top5_perfect))
     PB_valids = torch.stack([r["PB_valid"] for r in valid_results])
     print(
-        "PoseBusters valid:",
+        "PoseBusters all checks passed (including RMSD ≤ 2 Å):",
         torch.sum(PB_valids.all(dim=-1)).item(),
         "/",
         PB_valids.shape[0],

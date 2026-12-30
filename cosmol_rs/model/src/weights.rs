@@ -36,6 +36,7 @@ pub struct Weights {
     pub fp16: bool,
     pub(crate) mma_k: usize,
     output: Option<NamedTensors>,
+    pub(crate) prepared_prefix: &'static str,
 }
 
 impl Weights {
@@ -66,6 +67,7 @@ impl Weights {
             fp16,
             mma_k,
             output: None,
+            prepared_prefix: "",
         })
     }
 
@@ -109,8 +111,9 @@ impl Weights {
             anyhow::bail!("expected prepared weights")
         };
         // Consume the buffer so owned tensors do not need another host copy.
+        let name = format!("{}{name}", self.prepared_prefix);
         let t = data
-            .remove(name)
+            .remove(&name)
             .with_context(|| format!("missing prepared tensor {name}"))?;
         ensure!(
             t.dtype() == dtype,
@@ -118,7 +121,7 @@ impl Weights {
             t.dtype()
         );
         ensure!(t.shape().iter().all(|&d| d > 0), "{name}: empty tensor");
-        self.used.insert(name.to_owned());
+        self.used.insert(name);
         Ok(t)
     }
 
@@ -130,7 +133,9 @@ impl Weights {
         ensure!(data.shape().len() == D, "{name}: unexpected tensor rank");
         if let Some(output) = &mut self.output {
             ensure!(
-                output.insert(name.to_owned(), data.clone()).is_none(),
+                output
+                    .insert(format!("{}{name}", self.prepared_prefix), data.clone())
+                    .is_none(),
                 "duplicate tensor {name}"
             );
         }
@@ -158,7 +163,10 @@ impl Weights {
             "{name}: nonfinite coefficient"
         );
         if let Some(output) = &mut self.output {
-            output.insert(name.to_owned(), TensorData::new(v.clone(), [v.len()]));
+            output.insert(
+                format!("{}{name}", self.prepared_prefix),
+                TensorData::new(v.clone(), [v.len()]),
+            );
         }
         Ok((v, s))
     }
@@ -172,7 +180,9 @@ impl Weights {
     pub fn contains(&self, name: &str) -> bool {
         match &self.reader {
             WeightSource::Checkpoint(reader) => reader.get(name).is_some(),
-            WeightSource::Prepared(data) => data.contains_key(name),
+            WeightSource::Prepared(data) => {
+                data.contains_key(&format!("{}{name}", self.prepared_prefix))
+            }
         }
     }
     pub fn count(&self) -> (usize, usize) {
@@ -366,6 +376,18 @@ mod tests {
             (Precision::Fp16, 16),
         ] {
             let data = prepare_joint(&root.join("Joint_all_v6.2.ckpt"), &device, precision, k)?;
+            assert_eq!(data["model.pocket_atom_type.weight"].dtype(), DType::F32);
+            assert_eq!(
+                data["model.pocket_ranker_atom_encoder.atomic_num_emb.weight"].dtype(),
+                DType::F32
+            );
+            if precision.is_fp16() {
+                assert_eq!(
+                    data["pocket.model.representation.rbf.offset"].dtype(),
+                    DType::F32
+                );
+                assert_eq!(data["model.representation.rbf.offset"].dtype(), DType::F16);
+            }
             let mut w =
                 Weights::from_source(WeightSource::Prepared(data), &device, precision.is_fp16())?;
             w.mma_k = k;

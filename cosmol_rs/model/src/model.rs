@@ -25,13 +25,8 @@ impl Precision {
     pub(crate) fn is_fp16(self) -> bool {
         matches!(self, Self::Fp16)
     }
-    pub fn pocket_protocol(self) -> serde_json::Value {
-        let mode = if self.is_fp16() {
-            "fp16"
-        } else {
-            "fp32-strict"
-        };
-        serde_json::json!({"predict": mode, "score": mode})
+    pub fn pocket_protocol() -> serde_json::Value {
+        serde_json::json!({"predict": "fp32-strict", "score": "fp32-strict"})
     }
 }
 impl std::str::FromStr for Precision {

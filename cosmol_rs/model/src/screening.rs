@@ -197,7 +197,7 @@ impl ScreeningConfig {
         metadata["ranker"]["checkpoint"] = json!(ranker);
         metadata["ranker"]["sha256"] = json!(file_sha256(ranker)?);
         let pocket = &self.models.joint;
-        metadata["pocket"] = json!({"precision":self.models.precision.pocket_protocol(),"checkpoint":pocket,"sha256":metadata["docking"]["sha256"]});
+        metadata["pocket"] = json!({"precision":crate::Precision::pocket_protocol(),"checkpoint":pocket,"sha256":metadata["docking"]["sha256"]});
         metadata["score_precision"] = json!("fp32-strict");
         if let Some(options) = &self.unbound {
             metadata["unbound_options"] = json!(options);

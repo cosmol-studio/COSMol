@@ -150,7 +150,7 @@ if __name__ == "__main__":
     print("Top-5 RMSD ≤ 1.0 Å:", torch.sum(rmsd_top5_min <= 1.0).item() ,"/" ,num_complexes, "(" ,torch.sum(rmsd_top5_min <= 1.0).item() / num_complexes * 100, "%)")
     print("Top-5 RMSD ≤ 2.0 Å:", torch.sum(rmsd_top5_min <= 2.0).item() ,"/" ,num_complexes, "(" ,torch.sum(rmsd_top5_min <= 2.0).item() / num_complexes * 100, "%)")
     print("the top5 rmsd median:", torch.nanmedian(rmsd_top5_min))
-    print("PoseBusters valid:", torch.sum(PB_valids.all(dim=-1)).item() ,"/" ,num_complexes, "(" ,torch.sum(PB_valids.all(dim=-1)).item() / num_complexes * 100, "%)")
+    print("PoseBusters all checks passed (including RMSD ≤ 2 Å):", torch.sum(PB_valids.all(dim=-1)).item() ,"/" ,num_complexes, "(" ,torch.sum(PB_valids.all(dim=-1)).item() / num_complexes * 100, "%)")
 
     PB_failed_count = torch.sum(~PB_valids, dim=-0)
     for i, flag in enumerate(PB_failed_count):
