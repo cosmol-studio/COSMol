@@ -21,6 +21,19 @@ fn warmup_is_an_inference_option() -> Result<()> {
 }
 
 #[test]
+fn prior_correction_is_opt_in_for_docking_and_screening() -> Result<()> {
+    assert!(!cosmol_dock_model::DockingOptions::default().correct_prior_chirality);
+    for command in ["dock", "screen"] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_cosmol_rs"))
+            .args([command, "--correct-prior-chirality", "--help"])
+            .output()?;
+        assert!(result.status.success());
+        assert!(String::from_utf8(result.stdout)?.contains("--correct-prior-chirality"));
+    }
+    Ok(())
+}
+
+#[test]
 fn stage_shared_resources_before_batching() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/data");
     let tasks = ["first", "second"].map(|name| DockingTask {

@@ -77,6 +77,7 @@ def run_task(task, args, device, precision):
         pocket_pos_list=[pocket_pos] if use_pocket else None,
         precision=precision,
         inference_steps=args.docking_joint.get("inference_steps", 50),
+        correct_prior_chirality=args.get("correct_prior_chirality", False),
     )
 
     pred_coords = result["pred_coords"].view(args.num_conformations, -1, 3)
@@ -139,6 +140,10 @@ if __name__ == "__main__":
     parser.add_argument("--protein_ligand_csv", type=str, default=None)
     parser.add_argument("--use_pocket", action="store_true", default=None)
     parser.add_argument("--use_ligand_center_as_pocket", action="store_true", default=None)
+    parser.add_argument(
+        "--correct-prior-chirality", action="store_true",
+        help="Check mirrored and resampled docking initializations (default: off).",
+    )
     parser.add_argument("--complex_name", type=str, default=None)
     parser.add_argument("--protein_path", type=str, default=None)
     parser.add_argument("--ligand_description", type=str, default=None)

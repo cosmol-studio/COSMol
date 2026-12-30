@@ -19,6 +19,7 @@ fn existing(root: &Path, path: &str) -> Result<PathBuf> {
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConfig, bool)>> {
     let mut vals = HashMap::new();
     let mut unbound_support = false;
+    let mut correct_prior_chirality = false;
     let mut warmup = false;
     while let Some(k) = args.next() {
         if matches!(k.as_str(), "-h" | "--help") {
@@ -28,7 +29,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConf
             println!(
                 "  --warmup  Run full GPU warmup before inference (default: compile on demand)."
             );
+            println!(
+                "  --correct-prior-chirality  Check mirrored and resampled docking initializations (default: off)."
+            );
             return Ok(None);
+        }
+        if k == "--correct-prior-chirality" {
+            correct_prior_chirality = true;
+            continue;
         }
         if k == "--warmup" {
             warmup = true;
@@ -164,6 +172,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConf
             .unwrap_or(d))
     };
     let mut options = DockingOptions::default();
+    options.correct_prior_chirality = correct_prior_chirality;
     options.num_conformations = number("--num_confs", 40)?;
     options.steps = number(
         "--steps",

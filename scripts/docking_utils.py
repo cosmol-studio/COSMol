@@ -165,7 +165,7 @@ def pred_confs(
     precision=torch.float32,
     initial_shift_range=1.0,
     inference_steps=50,
-    # pocket_ranker_sdf_dir="pocket_ranker_sdf.sdf",
+    correct_prior_chirality=False,
 ):
     device = _as_device(device)
     assert pocket in ["blind", "pocket_center", "ligand_center", "given"], (
@@ -270,9 +270,9 @@ def pred_confs(
                 if pocket == "blind":
                     pocket_center = sampled_pocket_centers[conf_idx]
 
-                mol_x0 = ligand_data.sample_base_distribution_docking().to(
-                    device, non_blocking=True
-                )
+                mol_x0 = ligand_data.sample_base_distribution_docking(
+                    correct_prior_chirality=correct_prior_chirality,
+                ).to(device, non_blocking=True)
                 mol_pos = (
                     mol_x0
                     + pocket_center

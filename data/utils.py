@@ -647,8 +647,10 @@ class Molecule(Data):
         self,
         chirality_prior_max_attempts=32,
         chirality_prior_margin=0.02,
+        *,
+        correct_prior_chirality=False,
     ):
-        """Sample base distribution (x0) and align if necessary."""
+        """Draw a rotated harmonic prior, optionally screening its chirality."""
 
         batch = torch.zeros(self.x.shape[0], dtype=torch.long)
 
@@ -668,17 +670,16 @@ class Molecule(Data):
             )
             return x0 @ R_random
 
-        # return sample_once()
+        if not correct_prior_chirality:
+            return sample_once()
 
-        x0 = select_chiral_prior_sample(
+        return select_chiral_prior_sample(
             sample_once,
             getattr(self, "chiral_neighbors", None),
             getattr(self, "chirality", None),
             max_attempts=chirality_prior_max_attempts,
             margin=chirality_prior_margin,
         )
-
-        return x0
 
     def sample_base_distribution_docking_train(
         self,

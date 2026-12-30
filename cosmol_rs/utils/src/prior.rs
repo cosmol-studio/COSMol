@@ -50,7 +50,7 @@ impl HarmonicPrior {
         })
     }
 
-    /// Free conformers use the unconditioned harmonic prior in conformer_utils.py.
+    /// Draw one harmonic sample without testing its chirality.
     pub fn sample_unconditioned(&self, rng: &mut impl Rng) -> Vec<Point> {
         let n = self.transform.nrows();
         let noise = DMatrix::from_fn(n, 3, |_, _| rng.sample::<f32, _>(StandardNormal));
@@ -59,16 +59,15 @@ impl HarmonicPrior {
             .map(|i| [sample[(i, 0)], sample[(i, 1)], sample[(i, 2)]])
             .collect()
     }
+    /// Opt-in docking correction. Compare each draw with its mirror image.
     pub fn sample(&self, graph: &AtomGraph, rng: &mut impl Rng) -> Vec<Point> {
-        let n = self.transform.nrows();
+        if graph.centers.is_empty() {
+            return self.sample_unconditioned(rng);
+        }
         let mut best = vec![];
         let mut best_loss = f32::INFINITY;
-        for _ in 0..if graph.centers.is_empty() { 1 } else { 32 } {
-            let noise = DMatrix::from_fn(n, 3, |_, _| rng.sample::<f32, _>(StandardNormal));
-            let sample = &self.transform * noise;
-            let mut p: Vec<_> = (0..n)
-                .map(|i| [sample[(i, 0)], sample[(i, 1)], sample[(i, 2)]])
-                .collect();
+        for _ in 0..32 {
+            let mut p = self.sample_unconditioned(rng);
             let normal = chirality_loss(&p, &graph.centers, true, 0.02);
             let center = mean(&p);
             let mut mirrored = p.clone();

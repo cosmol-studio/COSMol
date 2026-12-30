@@ -239,6 +239,7 @@ def score_ligand_batch(
             pose_ranker_cfg=args.score_cfg,
             precision=torch.float16,
             inference_steps=args.inference_steps,
+            correct_prior_chirality=args.correct_prior_chirality,
         )
     if isinstance(results, dict):
         results = [results]
@@ -617,6 +618,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("--input-format", "--input_format", choices=["dekois", "dudez"], default="dekois")
     parser.add_argument("--unbound-support", "--unbound_support", action="store_true")
+    parser.add_argument(
+        "--correct-prior-chirality", action="store_true",
+        help="Check mirrored and resampled docking initializations (default: off).",
+    )
     parser.add_argument("--unbound-num-confs", type=int, default=20)
     parser.add_argument("--unbound-scale", type=float, default=2.0)
     parser.add_argument("--unbound-atom-budget", type=int, default=128000)
@@ -663,6 +668,7 @@ if __name__ == "__main__":
         input_format=args.input_format, unbound_support=args.unbound_support,
         num_confs=args.num_confs, inference_steps=args.inference_steps,
         seed=args.seed, ligand_batch_size=args.ligand_batch_size,
+        correct_prior_chirality=args.correct_prior_chirality,
         unbound_num_confs=args.unbound_num_confs, unbound_scale=args.unbound_scale,
         unbound_atom_budget=args.unbound_atom_budget, precision="float16",
         score_precision="float32", score_allow_tf32=False,

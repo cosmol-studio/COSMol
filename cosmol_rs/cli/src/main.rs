@@ -69,6 +69,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
     let mut values = HashMap::new();
     let mut given = false;
     let mut center_ligand = false;
+    let mut correct_prior_chirality = false;
     let mut warmup = false;
     while let Some(key) = args.next() {
         match key.as_str() {
@@ -79,12 +80,16 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
                 );
                 if !prepare {
                     println!(
+                        "  --correct-prior-chirality  Check mirrored and resampled docking initializations (default: off)."
+                    );
+                    println!(
                         "  --warmup  Run full GPU warmup before inference (default: compile on demand)."
                     );
                 }
                 return Ok(());
             }
             "--warmup" if !prepare => warmup = true,
+            "--correct-prior-chirality" if !prepare => correct_prior_chirality = true,
             "--use_pocket" => given = true,
             "--use_ligand_center_as_pocket" => center_ligand = true,
             _ => {
@@ -165,6 +170,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
             .unwrap_or(default))
     };
     let opts = DockingOptions {
+        correct_prior_chirality,
         num_conformations: number(
             "--num_conformations",
             cfg.get("num_conformations")

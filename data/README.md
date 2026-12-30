@@ -28,24 +28,21 @@ Copy the provided [split lists](../reproduce/splits/PDBbind2020) into the raw da
 cp reproduce/splits/PDBbind2020/* datasets/PDBbind2020/raw/
 ```
 
-`data/PDBbind2020.py` and `data/PDBbind2020_pocket.py` construct docking and pocket caches from these inputs when the corresponding cache is absent. Their cache filenames are `PDBbind2020_<split>_v5.lmdb` and `PDBbind2020_pocket_<split>_v5.lmdb`, with `split` equal to `train`, `valid`, or `test`.
+`data/PDBbind2020.py` and `data/PDBbind2020_pocket.py` build the docking and pocket caches in `processed/` when needed. Both use the `train`, `valid` and `test` splits.
 
-Pose-ranker training reads prepared V5 positive and negative pose caches under the same `processed/` directory:
+### Pose ranker
 
-```text
-PDBbind2020_<split>_pose_ranker_v5.lmdb
-PDBbind2020_<split>_v5_pose_ranker_negative.lmdb
-```
+When pose-ranker training starts, each dataset automatically builds its missing cache using the docking model and devices in `config/Joint/Joint_all.toml`. Later runs reuse the caches under `processed/pose_ranker/<split>/`.
 
-These contain docked coordinates and their training labels. Raw receptor and ligand files alone are insufficient for the pose-ranker training loader.
+For each native pair, the positive dataset generates 40 poses each with the ligand centroid, the supplied pocket and blind docking, then adds the crystal pose. The negative dataset randomly selects four other ligands from the same split and docks each ten times in the receptor's supplied pocket. If docking fails, it tries the next ligand in the random permutation.
 
 ## GEOM conformers
 
-Place the GEOM/SDEGen raw files `train_data_39k.pkl`, `val_data_5k.pkl`, and `test_data_200.pkl` under `datasets/GEOM_SDEGen/raw/`. The dataset constructs `processed/geom_<split>_v5_cosmolkit.lmdb`. Explicit hydrogens are retained for conformer generation. Construct these caches with the cosmolkit version specified in `requirements.in`.
+Place the GEOM/SDEGen raw files `train_data_39k.pkl`, `val_data_5k.pkl`, and `test_data_200.pkl` under `datasets/GEOM_SDEGen/raw/`. Explicit hydrogens are retained for conformer generation. Construct these caches with the cosmolkit version specified in `requirements.in`.
 
 ## scPDB and pocket benchmarks
 
-The standalone pocket model uses `datasets/Sc_pdb_pocket/`. Its prepared caches are `processed/sc-pdb_<split>_v5.lmdb`, where `split` is `train`, `valid`, `coach420`, `holo4k`, or `pdbbind2020`.
+The standalone pocket model uses `datasets/Sc_pdb_pocket/` with splits `train`, `valid`, `coach420`, `holo4k` and `pdbbind2020`.
 
 Pocket evaluation also requires the original receptor files at `raw/<split>/raw/<sample_id>/protein.pdb`. These receptors must share the coordinate frame of the ligands stored in the cache.
 

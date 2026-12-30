@@ -878,6 +878,12 @@ mod tests {
         execution_change["options"]["pocket_chunk_size"] = json!(256);
         execution_change["pose_batch_policy"] = json!("fixed");
         assert!(metadata_matches(&disk, &execution_change)?);
+        let mut uncorrected = value.clone();
+        uncorrected["options"]["correct_prior_chirality"] = json!(false);
+        let mut corrected = value.clone();
+        corrected["options"]["correct_prior_chirality"] = json!(true);
+        assert!(!metadata_matches(&uncorrected, &corrected)?);
+        assert!(!metadata_matches(&disk, &uncorrected)?);
         let mut pocket_change = value.clone();
         pocket_change["pocket"] = json!({"precision":{"predict":"fp32-strict","score":"fp32-strict"},"checkpoint":"Joint_all_v6.2.ckpt","sha256":"unused-for-reference-pocket"});
         assert!(metadata_matches(&disk, &pocket_change)?);

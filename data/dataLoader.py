@@ -360,7 +360,6 @@ def dataLoader(
             split,
             radius_cutoff=radius_cutoff,
             excluded_indices=dataset_args.get("excluded_indices_by_split", {}).get(split, []),
-            pose_sampling=dataset_args.get("pose_sampling", "uniform"),
         )
 
         dataset_1 = PDBbind_score_negative(

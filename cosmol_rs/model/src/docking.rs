@@ -20,6 +20,9 @@ pub struct DockingOptions {
     pub steps: usize,
     pub pose_batch_size: usize,
     pub seed: u64,
+    /// Select a chirality-compatible initial conformer before docking.
+    #[serde(default)]
+    pub correct_prior_chirality: bool,
     pub pocket_chunk_size: usize,
 }
 impl Default for DockingOptions {
@@ -29,6 +32,7 @@ impl Default for DockingOptions {
             steps: 50,
             pose_batch_size: 40,
             seed: 42,
+            correct_prior_chirality: false,
             pocket_chunk_size: DEFAULT_POCKET_CHUNK_SIZE,
         }
     }
@@ -253,7 +257,11 @@ impl COSMol {
                     rng.sample::<f32, _>(StandardNormal),
                     rng.sample::<f32, _>(StandardNormal),
                 ];
-                let mut positions = prior.sample(&c.ligand.nodes().graph, rng);
+                let mut positions = if options.correct_prior_chirality {
+                    prior.sample(&c.ligand.nodes().graph, rng)
+                } else {
+                    prior.sample_unconditioned(rng)
+                };
                 for p in &mut positions {
                     for k in 0..3 {
                         p[k] += center[k] + shift[k];

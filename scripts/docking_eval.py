@@ -42,6 +42,7 @@ GPU_IDS = docking_cfg.device.gpus
 OUTPUT_DIR = Path("./output/pdbbind_docking")
 EVAL_SEED = None
 perfect_selection = False
+correct_prior_chirality = False
 
 from data.PDBbind2020 import PDBbind2020
 
@@ -95,6 +96,7 @@ def gpu_worker(gpu_id, task_queue, result_queue):
                     calculate_score=not perfect_selection,
                     pose_ranker_cfg=score_cfg,
                     initial_shift_range=1.0,
+                    correct_prior_chirality=correct_prior_chirality,
                     precision=torch.float16,
                 )
 
@@ -203,6 +205,7 @@ if __name__ == "__main__":
         "inference_mode": True,
         "started_unix": started,
         "initial_shift_std_A": 1.0,
+        "correct_prior_chirality": correct_prior_chirality,
         "terminal_updates": 20,
         "integration_schedule_steps": 50,
         "actual_model_calls_per_pose": 30 + 20,
