@@ -340,32 +340,21 @@ def dataLoader(
     if dataset_name == "PDBbind_score":
         from data.PDBbind_score import PDBbind_score
 
-        radius_cutoff = dataset_args.get("radius_cutoff")
-        remove_hydrogens = dataset_args.get("remove_hydrogens", True)
-
-        dataset = PDBbind_score(
-            dataset_path,
-            split,
-            radius_cutoff=radius_cutoff,
-        )
+        dataset = PDBbind_score(dataset_path, split)
 
     if dataset_name == "PDBbind_score_negative":
         from data.PDBbind_score import PDBbind_score
         from data.PDBbind_score_negative import PDBbind_score_negative
 
-        radius_cutoff = dataset_args.get("radius_cutoff")
-
         dataset_0 = PDBbind_score(
             dataset_path,
             split,
-            radius_cutoff=radius_cutoff,
             excluded_indices=dataset_args.get("excluded_indices_by_split", {}).get(split, []),
         )
 
         dataset_1 = PDBbind_score_negative(
             dataset_path,
             split,
-            radius_cutoff=radius_cutoff,
             excluded_indices=dataset_args.get("excluded_indices_by_split", {}).get(split, []),
         )
 

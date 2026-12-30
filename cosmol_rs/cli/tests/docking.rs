@@ -21,14 +21,22 @@ fn warmup_is_an_inference_option() -> Result<()> {
 }
 
 #[test]
-fn prior_correction_is_opt_in_for_docking_and_screening() -> Result<()> {
+fn chirality_options_are_opt_in_for_docking_and_screening() -> Result<()> {
     assert!(!cosmol_dock_model::DockingOptions::default().correct_prior_chirality);
+    assert!(!cosmol_dock_model::DockingOptions::default().chirality_penalty);
     for command in ["dock", "screen"] {
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_cosmol_rs"))
-            .args([command, "--correct-prior-chirality", "--help"])
+            .args([
+                command,
+                "--correct-prior-chirality",
+                "--chirality-penalty",
+                "--help",
+            ])
             .output()?;
         assert!(result.status.success());
-        assert!(String::from_utf8(result.stdout)?.contains("--correct-prior-chirality"));
+        let help = String::from_utf8(result.stdout)?;
+        assert!(help.contains("--correct-prior-chirality"));
+        assert!(help.contains("--chirality-penalty"));
     }
     Ok(())
 }

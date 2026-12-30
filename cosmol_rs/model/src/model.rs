@@ -266,11 +266,13 @@ impl COSMol {
             device,
         })
     }
-    pub fn scoring_protocol(&self) -> serde_json::Value {
+    pub fn scoring_protocol_for(&self, options: &crate::DockingOptions) -> serde_json::Value {
         let Some(ranker) = &self.ranker else {
             return serde_json::Value::Null;
         };
-        let mut protocol = ranker.target_encoding.protocol();
+        let mut protocol = ranker
+            .target_encoding
+            .protocol_with_penalty(options.chirality_penalty);
         protocol["precision"] = serde_json::json!("fp32-strict");
         protocol
     }

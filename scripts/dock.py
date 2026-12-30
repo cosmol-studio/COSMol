@@ -78,6 +78,7 @@ def run_task(task, args, device, precision):
         precision=precision,
         inference_steps=args.docking_joint.get("inference_steps", 50),
         correct_prior_chirality=args.get("correct_prior_chirality", False),
+        chirality_penalty=args.get("chirality_penalty", False),
     )
 
     pred_coords = result["pred_coords"].view(args.num_conformations, -1, 3)
@@ -143,6 +144,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--correct-prior-chirality", action="store_true",
         help="Check mirrored and resampled docking initializations (default: off).",
+    )
+    parser.add_argument(
+        "--chirality-penalty", action="store_true",
+        help="Multiply pose scores by 0.7 when chirality loss exceeds 0.3 (default: off).",
     )
     parser.add_argument("--complex_name", type=str, default=None)
     parser.add_argument("--protein_path", type=str, default=None)

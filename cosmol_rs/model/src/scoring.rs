@@ -50,13 +50,23 @@ impl TargetEncoding {
         // Official casts the raw head output to FP32 before affine decoding.
         (raw.cast(FloatDType::F32) - self.target_offset) / self.target_scale
     }
-    pub fn protocol(self) -> Value {
-        let mut value = protocol();
+    pub fn protocol_with_penalty(self, enabled: bool) -> Value {
+        let mut order = Vec::new();
+        let mut value = json!({
+            "version": 4,
+            "model_output": "raw",
+            "transform": {"name": "softplus", "beta": SOFTPLUS_BETA},
+            "chirality_penalty": {"enabled": enabled, "loss_threshold": CHIRALITY_THRESHOLD, "factor": CHIRALITY_FACTOR}
+        });
         if self.target_scale != 1.0 || self.target_offset != 0.0 {
-            value["version"] = json!(3);
             value["target_encoding"] = json!(self);
-            value["order"] = json!(["decode_target", "softplus", "chirality_penalty"]);
+            order.push("decode_target");
         }
+        order.push("softplus");
+        if enabled {
+            order.push("chirality_penalty");
+        }
+        value["order"] = json!(order);
         value
     }
 }
@@ -76,21 +86,21 @@ pub fn apply_chirality_penalty(score: f32, loss: f32) -> f32 {
     }
 }
 
-/// Persist the mathematical scoring contract so stale score caches are rejected.
-pub fn protocol() -> Value {
-    json!({
-        "version": 2,
-        "model_output": "raw",
-        "transform": {"name": "softplus", "beta": SOFTPLUS_BETA},
-        "chirality_penalty": {"loss_threshold": CHIRALITY_THRESHOLD, "factor": CHIRALITY_FACTOR},
-        "order": ["softplus", "chirality_penalty"]
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use burn::tensor::{Device, TensorData};
+    #[test]
+    fn chirality_penalty_is_optional_after_softplus() {
+        let default = TargetEncoding::default().protocol_with_penalty(false);
+        assert_eq!(default["chirality_penalty"]["enabled"], false);
+        assert_eq!(default["order"], json!(["softplus"]));
+        let enabled = TargetEncoding::default().protocol_with_penalty(true);
+        assert_eq!(enabled["chirality_penalty"]["enabled"], true);
+        assert_eq!(enabled["order"], json!(["softplus", "chirality_penalty"]));
+        assert_eq!(apply_chirality_penalty(1.0, 0.3), 1.0);
+        assert_eq!(apply_chirality_penalty(1.0, 0.31), 0.7);
+    }
     #[test]
     fn target_encoding_decodes_half_head_in_float32() -> Result<()> {
         let config: toml::Value =
@@ -107,8 +117,10 @@ mod tests {
             crate::network::download(decoded),
             vec![-0.5, 0.0, 0.5, 1.0, 1.5]
         );
-        assert_ne!(encoding.protocol(), protocol());
-        assert_eq!(TargetEncoding::default().protocol(), protocol());
+        assert_eq!(
+            encoding.protocol_with_penalty(false)["order"],
+            json!(["decode_target", "softplus"])
+        );
         Ok(())
     }
     #[test]

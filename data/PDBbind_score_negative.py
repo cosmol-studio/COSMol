@@ -38,15 +38,12 @@ class PDBbind_score_negative(Dataset):
         self,
         root,
         split="train",
-        radius_cutoff=4.0,
-        force_reload=False,
         excluded_indices=None,
     ) -> None:
         assert split in ["train", "valid", "test"], (
             f"Unsupported split: {split}. Must be 'train', 'valid', or 'test'."
         )
         self.split = split
-        self.radius_cutoff = radius_cutoff
         self.excluded_indices = set(excluded_indices or [])
 
         print(f"Loading PDBbind pose negative {split} dataset.")
@@ -144,10 +141,6 @@ class PDBbind_score_negative(Dataset):
             data_list.append(cpi_data)
 
         batch = Batch.from_data_list(data_list)
-
-        # batch = batch.extract_pocket_and_update_graph(
-        #     cutoff=self.radius_cutoff, max_num_neighbors=999
-        # )
 
         batch = keep_fields(
             batch,

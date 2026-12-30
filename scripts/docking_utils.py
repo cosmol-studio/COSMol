@@ -166,6 +166,7 @@ def pred_confs(
     initial_shift_range=1.0,
     inference_steps=50,
     correct_prior_chirality=False,
+    chirality_penalty=False,
 ):
     device = _as_device(device)
     assert pocket in ["blind", "pocket_center", "ligand_center", "given"], (
@@ -347,6 +348,8 @@ def pred_confs(
                 ).to(device)
                 score_batch.append(sample)
 
+                if not chirality_penalty:
+                    continue
                 if chiral_neighbors is None or chirality is None:
                     chirality_losses.append(torch.tensor(0.0, device=device))
                 else:
@@ -368,12 +371,12 @@ def pred_confs(
             raw_scores = score_model(score_batch).view(-1).float()
             scores_flat = F.softplus(raw_scores, beta=10)
 
-        chirality_losses = torch.stack(chirality_losses)
-        scores_flat = torch.where(
-            chirality_losses > 0.3,
-            scores_flat * 0.7,
-            scores_flat,
-        )
+        if chirality_penalty:
+            scores_flat = torch.where(
+                torch.stack(chirality_losses) > 0.3,
+                scores_flat * 0.7,
+                scores_flat,
+            )
         score_tensors = scores_flat.view(len(datalist), num_confs)
 
         outputs = []

@@ -23,6 +23,9 @@ pub struct DockingOptions {
     /// Select a chirality-compatible initial conformer before docking.
     #[serde(default)]
     pub correct_prior_chirality: bool,
+    /// Downweight final pose scores when the chirality loss exceeds 0.3.
+    #[serde(default)]
+    pub chirality_penalty: bool,
     pub pocket_chunk_size: usize,
 }
 impl Default for DockingOptions {
@@ -33,6 +36,7 @@ impl Default for DockingOptions {
             pose_batch_size: 40,
             seed: 42,
             correct_prior_chirality: false,
+            chirality_penalty: false,
             pocket_chunk_size: DEFAULT_POCKET_CHUNK_SIZE,
         }
     }
@@ -471,12 +475,12 @@ impl COSMol {
                 poses: Vec::with_capacity(options.num_conformations),
             })
             .collect();
-        for (s, score) in states.into_iter().zip(all_scores) {
-            let ligand = &complexes[s.complex].ligand;
-            let score = crate::scoring::apply_chirality_penalty(
-                score,
-                scoring_chirality_loss(&s.positions, &ligand.nodes().graph.centers),
-            );
+        for (s, mut score) in states.into_iter().zip(all_scores) {
+            if options.chirality_penalty {
+                let ligand = &complexes[s.complex].ligand;
+                let loss = scoring_chirality_loss(&s.positions, &ligand.nodes().graph.centers);
+                score = crate::scoring::apply_chirality_penalty(score, loss);
+            }
             results[s.complex].poses.push(Pose {
                 conformation_index: s.conformation,
                 coordinates: s.positions,

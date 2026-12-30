@@ -66,7 +66,11 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
     // Enable compilation for the direct COSMol comparisons below.
     cosmol_dock_model::allow_compilation();
     let only_joint = COSMol::load(&ModelConfig::conformations(&joint), gpu)?;
-    ensure!(only_joint.scoring_protocol().is_null());
+    ensure!(
+        only_joint
+            .scoring_protocol_for(&Default::default())
+            .is_null()
+    );
     let sample = chemistry::prepare(
         "6fe5".into(),
         &assets.join("input/6fe5_protein.pdb"),

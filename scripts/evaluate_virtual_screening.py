@@ -37,20 +37,6 @@ def get_label(mol_id: str) -> int:
     else:
         raise ValueError(f"Unknown mol_id: {mol_id}")
 
-def parse_ranker_scores(x):
-    if pd.isna(x):
-        return []
-
-    if isinstance(x, (list, tuple, np.ndarray)):
-        return [float(v) for v in x]
-
-    s = str(x).strip()
-    if not s:
-        return []
-
-    parts = [p.strip() for p in s.split(";") if p.strip()]
-    return [float(p) for p in parts]
-
 def aggregate_scores(
     scores,
     agg="topk_mean",
@@ -104,7 +90,7 @@ def enrichment_factor(labels, scores, top_percent):
     ef = (n_actives_top / n_top) / (n_actives_total / N)
     return float(ef)
 
-def bedroc(labels, scores, alpha=20.0):
+def bedroc(labels, scores, alpha=80.5):
     labels = np.asarray(labels, dtype=int)
     scores = np.asarray(scores, dtype=float)
 
@@ -130,17 +116,8 @@ def bedroc(labels, scores, alpha=20.0):
     bedroc_value = (observed - worst) / (best - worst)
     return float(bedroc_value)
 
-def fuse(rows, exponent):
-    r = np.asarray([x['ranker_score'] for x in rows], dtype=float)
-    qt = rankdata(-np.asarray([x['torsion_surprisal'] for x in rows]), method='average') / len(rows)
-    qt[np.asarray([x['num_rotatable_bonds'] for x in rows]) == 0] = 0.5
-    qd = rankdata([x['basin_fraction'] for x in rows], method='average') / len(rows)
-    qc = 2 * qt * qd / np.maximum(qt + qd, 1e-12)
-    return r * np.maximum(qc, 1e-6) ** exponent, qt, qd
-
-
 def support_features(path, expected_id, expected_smiles, expected_scores,
-                     cluster_threshold=3.0, bandwidth=15.0):
+                     cluster_threshold=3.0, bandwidth=5.0):
     """Compute support using top-five poses; threshold is in Å, bandwidth in degrees."""
     with np.load(path, allow_pickle=False) as raw:
         if str(raw["mol_id"]) != expected_id or str(raw["smiles"]) != expected_smiles:
@@ -218,8 +195,7 @@ def support_features(path, expected_id, expected_smiles, expected_scores,
         support = np.exp(-delta ** 2 / (2 * np.deg2rad(bandwidth) ** 2)).mean(axis=1)
         support = (len(free) * support + 0.05) / (len(free) + 1)
         surprisal = float((-np.log(np.clip(support, 1e-8, None)))[basin].mean())
-    return dict(num_rotatable_bonds=len(quartets), torsion_surprisal=surprisal,
-                basin_fraction=len(basin) / 5)
+    return dict(num_rotatable_bonds=len(quartets), torsion_surprisal=surprisal)
 
 
 def evaluate_target(directory, args):
@@ -230,7 +206,10 @@ def evaluate_target(directory, args):
     df = df[~failed].copy().sort_values("source_index") if "source_index" in df else df[~failed].copy()
     if df.empty or df["mol_id"].duplicated().any():
         raise ValueError(f"Empty or duplicate ligand IDs: {directory}")
-    parsed = [parse_ranker_scores(value) for value in df["ranker_scores"]]
+    parsed = [
+        [float(score) for score in value.split(";") if score.strip()]
+        for value in df["ranker_scores"].fillna("").astype(str)
+    ]
     ranker = np.asarray([aggregate_scores(scores, args.agg, args.topk) for scores in parsed])
     if "label" in df and df["label"].notna().all():
         labels = df["label"].to_numpy(dtype=float)
@@ -240,28 +219,25 @@ def evaluate_target(directory, args):
         raise ValueError(f"Target needs binary labels and both classes: {directory}")
     labels = labels.astype(int)
     methods = {"Ranker": ranker}
-    df["Ranker"] = ranker
+    sort_by = "Ranker"
     if args.unbound_support:
         rows = []
-        for (_, row), scores, r in zip(df.iterrows(), parsed, ranker):
+        for (_, row), scores in zip(df.iterrows(), parsed):
             if not isinstance(row.get("conformer_file"), str) or not row["conformer_file"]:
                 raise ValueError(f"Missing conformations for {row['mol_id']}; generate with --unbound-support")
             features = support_features(
                 directory / row["conformer_file"], row["mol_id"], row["smiles"], scores,
                 cluster_threshold=args.cluster_threshold, bandwidth=args.bandwidth,
             )
-            rows.append(dict(ranker_score=float(r), **features))
-        # All percentile calculations use this target's evaluated ligand library.
-        combined, qt, qd = fuse(rows, args.support_exponent)
-        qc = 2 * qt * qd / np.maximum(qt + qd, 1e-12)
-        methods.update({
-            "Ranker + Q_D": ranker * np.maximum(qd, 1e-6) ** args.support_exponent,
-            "Ranker + Q_T": ranker * np.maximum(qt, 1e-6) ** args.support_exponent,
-            "Ranker + Q_C": combined,
-        })
-        for key in ("num_rotatable_bonds", "torsion_surprisal", "basin_fraction"):
+            rows.append(features)
+        for key in ("num_rotatable_bonds", "torsion_surprisal"):
             df[key] = [row[key] for row in rows]
-        df["Q_D"], df["Q_T"], df["Q_C"] = qd, qt, qc
+        # Rank within the target library, averaging ties before assigning rigid ligands 0.5.
+        qt = rankdata(-df["torsion_surprisal"].to_numpy(), method="average") / len(df)
+        qt[df["num_rotatable_bonds"].to_numpy() == 0] = 0.5
+        df["Q_T"] = qt
+        sort_by = "Ranker + Q_T"
+        methods[sort_by] = ranker * np.maximum(qt, 1e-6) ** args.support_exponent
     metrics = []
     for method, scores in methods.items():
         df[method] = scores
@@ -274,7 +250,9 @@ def evaluate_target(directory, args):
         ))
     output = args.output_dir / directory.name
     output.mkdir(parents=True, exist_ok=True)
-    df.sort_values("Ranker", ascending=False).to_csv(output / "evaluated_scores.csv", index=False)
+    df = df.iloc[np.argsort(methods[sort_by])[::-1]].copy()
+    df["rank"] = np.arange(1, len(df) + 1)
+    df.to_csv(output / "evaluated_scores.csv", index=False)
     return metrics
 
 
@@ -286,11 +264,12 @@ def main():
     parser.add_argument("--agg", choices=["max", "mean", "median", "topk_mean", "topk_median"], default="topk_mean",
                         help="Pose-score aggregation (default: topk_mean)")
     parser.add_argument("--topk", type=int, default=15, help="Number of highest-scoring poses to aggregate (default: 15)")
-    parser.add_argument("--support-exponent", type=float, default=0.10)
+    parser.add_argument("--support-exponent", type=float, default=0.11,
+                        help="Exponent applied to Q_T (default: %(default)s)")
     parser.add_argument("--cluster-threshold", type=float, default=3.0,
                         help="Complete-linkage pose clustering threshold in Å (default: 3)")
-    parser.add_argument("--bandwidth", type=float, default=15.0,
-                        help="Periodic torsion kernel bandwidth in degrees (default: 15)")
+    parser.add_argument("--bandwidth", type=float, default=5.0,
+                        help="Periodic torsion kernel bandwidth in degrees (default: %(default)s)")
     parser.add_argument("--bedroc_alpha", "--bedroc-alpha", type=float, default=80.5)
     parser.add_argument("--allow_failed", "--allow-failed", action="store_true")
     parser.add_argument("--output-dir", type=Path)

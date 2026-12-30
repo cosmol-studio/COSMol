@@ -1229,16 +1229,8 @@ def rotatable_quartets(mol):
     return quartets
 
 
-CACHE_INDEX_PROPERTY = 'cosmol_cache_index'
-
-
 def cache_mapping(mol, numbers, bond_index):
-    """Read validated cache indices from atom properties, or bind them once.
-
-    Mutates only atom metadata. Properties survive CK hydrogen/conformer
-    operations, but are not automatically persisted by our HDF5 caches or
-    plain SMILES. Such inputs still require initial graph matching.
-    """
+    """Map molecule heavy atoms to the atom order in the pose cache."""
     numbers = np.asarray(numbers, dtype=int)
     atomic_numbers, adjacency = molecular_graph(mol)
     heavy = np.flatnonzero(atomic_numbers != 1)
@@ -1248,26 +1240,9 @@ def cache_mapping(mol, numbers, bond_index):
     if len(heavy) != len(numbers):
         raise ValueError('CosmolKit/cache heavy atom count mismatch')
     mapping = np.full(len(atomic_numbers), -1, dtype=int)
-    stored = [mol.atom_property_int(int(i), CACHE_INDEX_PROPERTY) for i in heavy]
-    if any(value is not None for value in stored):
-        if not all(isinstance(value, int) and not isinstance(value, bool) for value in stored):
-            raise ValueError('Incomplete or invalid cache-index atom properties')
-        indices = np.asarray(stored, dtype=int)
-        if (not np.array_equal(np.sort(indices), np.arange(len(heavy)))
-                or not np.array_equal(atomic_numbers[heavy], numbers[indices])
-                or not np.array_equal(source, target[np.ix_(indices, indices)])):
-            raise ValueError('Cache-index atom properties do not match this cache')
-        mapping[heavy] = indices
-        return mapping
-
-    def bind():
-        for i in heavy:
-            mol.set_atom_property_int_(int(i), CACHE_INDEX_PROPERTY, int(mapping[i]))
-        return mapping
-
     if np.array_equal(atomic_numbers[heavy], numbers) and np.array_equal(source, target):
         mapping[heavy] = np.arange(len(heavy))
-        return bind()
+        return mapping
     import rustworkx as rx
     from spyrmsd import graph
     matches = rx.vf2_mapping(graph.graph_from_adjacency_matrix(source, atomic_numbers[heavy]),
@@ -1277,7 +1252,7 @@ def cache_mapping(mol, numbers, bond_index):
         raise ValueError('CosmolKit/cache molecular graphs are not isomorphic')
     for a, b in match.items():
         mapping[heavy[a]] = b
-    return bind()
+    return mapping
 
 
 harmonic_sampler = HarmonicSampler(alpha=1.0)

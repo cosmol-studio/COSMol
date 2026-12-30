@@ -20,6 +20,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConf
     let mut vals = HashMap::new();
     let mut unbound_support = false;
     let mut correct_prior_chirality = false;
+    let mut chirality_penalty = false;
     let mut warmup = false;
     while let Some(k) = args.next() {
         if matches!(k.as_str(), "-h" | "--help") {
@@ -32,10 +33,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConf
             println!(
                 "  --correct-prior-chirality  Check mirrored and resampled docking initializations (default: off)."
             );
+            println!(
+                "  --chirality-penalty  Multiply pose scores by 0.7 when chirality loss exceeds 0.3 (default: off)."
+            );
             return Ok(None);
         }
         if k == "--correct-prior-chirality" {
             correct_prior_chirality = true;
+            continue;
+        }
+        if k == "--chirality-penalty" {
+            chirality_penalty = true;
             continue;
         }
         if k == "--warmup" {
@@ -173,6 +181,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<(ScreeningConf
     };
     let mut options = DockingOptions::default();
     options.correct_prior_chirality = correct_prior_chirality;
+    options.chirality_penalty = chirality_penalty;
     options.num_conformations = number("--num_confs", 40)?;
     options.steps = number(
         "--steps",

@@ -240,9 +240,8 @@ def score_ligand_batch(
             precision=torch.float16,
             inference_steps=args.inference_steps,
             correct_prior_chirality=args.correct_prior_chirality,
+            chirality_penalty=args.chirality_penalty,
         )
-    if isinstance(results, dict):
-        results = [results]
     if len(results) != len(valid_records):
         raise ValueError("Docking output count mismatch")
 
@@ -622,6 +621,10 @@ if __name__ == "__main__":
         "--correct-prior-chirality", action="store_true",
         help="Check mirrored and resampled docking initializations (default: off).",
     )
+    parser.add_argument(
+        "--chirality-penalty", action="store_true",
+        help="Multiply pose scores by 0.7 when chirality loss exceeds 0.3 (default: off).",
+    )
     parser.add_argument("--unbound-num-confs", type=int, default=20)
     parser.add_argument("--unbound-scale", type=float, default=2.0)
     parser.add_argument("--unbound-atom-budget", type=int, default=128000)
@@ -669,6 +672,7 @@ if __name__ == "__main__":
         num_confs=args.num_confs, inference_steps=args.inference_steps,
         seed=args.seed, ligand_batch_size=args.ligand_batch_size,
         correct_prior_chirality=args.correct_prior_chirality,
+        chirality_penalty=args.chirality_penalty,
         unbound_num_confs=args.unbound_num_confs, unbound_scale=args.unbound_scale,
         unbound_atom_budget=args.unbound_atom_budget, precision="float16",
         score_precision="float32", score_allow_tf32=False,

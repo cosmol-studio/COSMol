@@ -115,7 +115,7 @@ SMILES files contain one molecule per line as `SMILES ligand_id`. For DEKOIS2, c
 
 Keep the reference ligand coordinates in the receptor's coordinate frame. Its heavy-atom centroid defines the docking center.
 
-Run screening, then calculate the final scores. Ligand scores default to the mean of the fifteen highest pose scores (or all poses if fewer than fifteen are available). Support uses the five highest-ranked poses, a 3 Å clustering threshold, a 15° torsion bandwidth, and exponent α = 0.1.
+Run screening, then calculate the final scores. The Ranker averages the 15 highest pose scores (or all scores if fewer than 15 poses are available). Torsional support uses the five highest-ranked poses, a 3 Å clustering threshold, a 5° torsion bandwidth and a correction exponent of 0.11.
 
 ```bash
 python scripts/virtual_screening.py -c config/dock_config.toml \
@@ -127,4 +127,4 @@ python scripts/evaluate_virtual_screening.py --vs-dir ./vs_results \
 
 `--unbound-support` enables free-conformer support scoring. Omit this option from both commands to use pose-ranker scores alone. For DUDE-Z input, use `--input-format dudez --data-root ./datasets/DUDE-Z` in the screening command. Add `--target <name>` to select one target, and use `--ligand_batch_size` to control the number of ligands processed together.
 
-Raw pose scores are saved to `<out_dir>/<target>/scores.csv`. Final ligand scores are saved to `<out_dir>/evaluation/<target>/evaluated_scores.csv`. Use the `Ranker + Q_C` column for support scoring or `Ranker` for the baseline, sorting from highest to lowest.
+Raw pose scores are saved to `<out_dir>/<target>/scores.csv`. The evaluator writes `<out_dir>/evaluation/<target>/evaluated_scores.csv` in descending order of `Ranker + Q_T` with torsional support, or `Ranker` alone without it.

@@ -140,7 +140,7 @@ fn library_docking_screening_and_conformations() -> Result<()> {
         &ModelConfig::conformations(assets.join("ckpt/Joint_all_v6.2.ckpt")),
         gpu,
     )?;
-    ensure!(model.scoring_protocol().is_null());
+    ensure!(model.scoring_protocol_for(&Default::default()).is_null());
     let input = chemistry::unbound_description(&assets, "[H]C([H])([H])O[H]", true)?;
     ensure!(input.ligand.nodes().graph.elements == [1, 6, 1, 1, 8, 1]);
     let (mut poses, _) = model.generate_conformers(

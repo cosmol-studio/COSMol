@@ -170,7 +170,10 @@ impl ScreeningConfig {
         // CLI-provided architecture configs remain part of the same identity.
         let metadata = &mut self.metadata;
         metadata["implementation"] = json!(IMPLEMENTATION);
-        metadata["scoring"] = self.models.target_encoding.protocol();
+        metadata["scoring"] = self
+            .models
+            .target_encoding
+            .protocol_with_penalty(self.options.chirality_penalty);
         metadata["ranker_aggregation"] = aggregation_protocol(self.aggregation);
         metadata["input_format"] = json!(self.format);
         metadata["unbound_support"] = json!(self.unbound.is_some());
@@ -845,7 +848,7 @@ fn run_inner(cfg: ScreeningConfig) -> Result<ScreeningSummary> {
     let report = report_dir.join(format!("{stamp}-{}.json", std::process::id()));
     atomic_json(
         &report,
-        &json!({"implementation":IMPLEMENTATION,"scoring":cfg.models.target_encoding.protocol(),"ranker_aggregation":aggregation_protocol(cfg.aggregation),"pocket":cfg.metadata.get("pocket"),"status":if result.is_ok(){"ok"}else{"failed"},"error":result.as_ref().err().map(|e|format!("{e:#}")),"seconds":seconds,"new_ligands_per_second":scored as f64/seconds,"inferred":inferred,"scored":scored,"failed":failed,"gpus":cfg.gpus,"options":cfg.options,"ligand_batch_size":cfg.ligand_batch,"targets":completed}),
+        &json!({"implementation":IMPLEMENTATION,"scoring":cfg.metadata["scoring"],"ranker_aggregation":aggregation_protocol(cfg.aggregation),"pocket":cfg.metadata.get("pocket"),"status":if result.is_ok(){"ok"}else{"failed"},"error":result.as_ref().err().map(|e|format!("{e:#}")),"seconds":seconds,"new_ligands_per_second":scored as f64/seconds,"inferred":inferred,"scored":scored,"failed":failed,"gpus":cfg.gpus,"options":cfg.options,"ligand_batch_size":cfg.ligand_batch,"targets":completed}),
     )?;
     println!("Run summary: {}", report.display());
     result?;
@@ -884,6 +887,12 @@ mod tests {
         corrected["options"]["correct_prior_chirality"] = json!(true);
         assert!(!metadata_matches(&uncorrected, &corrected)?);
         assert!(!metadata_matches(&disk, &uncorrected)?);
+        let mut penalized = value.clone();
+        penalized["options"]["chirality_penalty"] = json!(true);
+        let mut unpenalized = value.clone();
+        unpenalized["options"]["chirality_penalty"] = json!(false);
+        assert!(!metadata_matches(&penalized, &unpenalized)?);
+        assert!(!metadata_matches(&disk, &unpenalized)?);
         let mut pocket_change = value.clone();
         pocket_change["pocket"] = json!({"precision":{"predict":"fp32-strict","score":"fp32-strict"},"checkpoint":"Joint_all_v6.2.ckpt","sha256":"unused-for-reference-pocket"});
         assert!(metadata_matches(&disk, &pocket_change)?);
@@ -897,7 +906,7 @@ mod tests {
         other["unbound_options"]["temperature"] = json!(1.0);
         assert!(!metadata_matches(&free, &other)?);
         let current = json!({"implementation":IMPLEMENTATION,
-            "scoring":crate::scoring::protocol(),
+            "scoring":crate::scoring::TargetEncoding::default().protocol_with_penalty(false),
             "ranker_aggregation":aggregation_protocol(ScoreAggregation::TopkMean)});
         let disk: Value = serde_json::from_slice(&serde_json::to_vec(&current)?)?;
         assert!(metadata_matches(&disk, &current)?);

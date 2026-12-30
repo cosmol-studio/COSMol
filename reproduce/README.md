@@ -175,27 +175,29 @@ python scripts/virtual_screening.py -c config/dock_config.toml \
   --unbound-support --num_confs 40 --unbound-num-confs 20 --seed 42
 ```
 
-These commands generate the pose scores and conformations needed to evaluate the Ranker baseline and all three support variants from the same screening run. The unbound update scale defaults to 2.0. Select `--ligand_batch_size` for the available GPU memory. Failed batches are split into smaller batches, and the actual batch sizes and peak memory are recorded per GPU.
+These commands generate the pose scores and conformations needed to evaluate the Ranker baseline and torsional support from the same screening run. The unbound update scale defaults to 2.0. Select `--ligand_batch_size` for the available GPU memory. Failed batches are split into smaller batches, and the actual batch sizes and peak memory are recorded per GPU.
 
-### Evaluate the baseline and support variants
+### Evaluate the Ranker with and without torsional support
 
 ```bash
 python scripts/evaluate_virtual_screening.py --vs-dir ./reproduce/results/dekois2 \
   --unbound-support --agg topk_mean --topk 15 \
-  --support-exponent 0.10 --bedroc-alpha 80.5
+  --cluster-threshold 3 --bandwidth 5 --support-exponent 0.11 --bedroc-alpha 80.5
 
 python scripts/evaluate_virtual_screening.py --vs-dir ./reproduce/results/dudez \
   --unbound-support --agg topk_mean --topk 15 \
-  --support-exponent 0.10 --bedroc-alpha 80.5
+  --cluster-threshold 3 --bandwidth 5 --support-exponent 0.11 --bedroc-alpha 80.5
 ```
 
-The evaluator reports `Ranker`, `Ranker + Q_D`, `Ranker + Q_T`, and `Ranker + Q_C`. The baseline uses the mean of the fifteen highest pose scores. Support uses the five highest-ranked docking poses, complete-linkage clustering at 3 Å, a periodic torsion kernel with a 15° bandwidth, and exponent α = 0.1. These are the evaluator defaults. Percentile ranks are calculated within each target library.
+The evaluator reports `Ranker` and `Ranker + Q_T`. The baseline score R is the mean of the 15 highest Ranker scores among 40 poses. The evaluator clusters the top five poses by complete linkage at 3 Å and compares the torsions in the dominant cluster with those of 20 free conformers using a periodic kernel with a 5° bandwidth.
+
+Within each target library, the evaluator ranks negative torsional surprisal in ascending order from 1, assigns ties their mean rank and divides each rank by the library size to obtain Q_T. Ligands without rotatable bonds receive Q_T = 0.5. The `rank` column follows the corrected score `R × max(Q_T, 10⁻⁶)^0.11` in descending order. Both benchmarks use these same defaults.
 
 The reported metrics are AUROC, BEDROC with α = 80.5, and EF at 0.5%, 1%, and 5%. Targets require both active and decoy labels. Failed ligands cause evaluation to stop by default.
 
 | Output under each screening directory | Contents |
 | --- | --- |
-| `evaluation/<target>/evaluated_scores.csv` | Per-ligand Ranker scores, support features, and combined scores |
+| `evaluation/<target>/evaluated_scores.csv` | Per-ligand Ranker scores, torsional support and corrected scores |
 | `evaluation/per_target_metrics.csv` | Metrics and evaluated ligand counts for each target and method |
 | `evaluation/summary.csv` | Mean and median metrics across targets |
 | `evaluation/evaluation.json` | Evaluation parameters |

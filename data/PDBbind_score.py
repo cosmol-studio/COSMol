@@ -23,14 +23,12 @@ class PDBbind_score(Dataset):
         self,
         root,
         split="train",
-        radius_cutoff=4.0,
         excluded_indices=None,
     ) -> None:
         assert split in ["train", "valid", "test"], (
             f"Unsupported split: {split}. Must be 'train', 'valid', or 'test'."
         )
         self.split = split
-        self.radius_cutoff = radius_cutoff
 
         print(f"Loading PDBbind pose ranker {split} dataset.")
         super().__init__(root)
@@ -99,10 +97,6 @@ class PDBbind_score(Dataset):
             data_list.append(copy.copy(cpi_data))
 
         batch = Batch.from_data_list(data_list)
-
-        # batch = batch.extract_pocket_and_update_graph(
-        #     cutoff=self.radius_cutoff, max_num_neighbors=999
-        # )
 
         batch = keep_fields(
             batch,

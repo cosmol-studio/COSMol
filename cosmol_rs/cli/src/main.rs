@@ -70,6 +70,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
     let mut given = false;
     let mut center_ligand = false;
     let mut correct_prior_chirality = false;
+    let mut chirality_penalty = false;
     let mut warmup = false;
     while let Some(key) = args.next() {
         match key.as_str() {
@@ -83,6 +84,9 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
                         "  --correct-prior-chirality  Check mirrored and resampled docking initializations (default: off)."
                     );
                     println!(
+                        "  --chirality-penalty  Multiply pose scores by 0.7 when chirality loss exceeds 0.3 (default: off)."
+                    );
+                    println!(
                         "  --warmup  Run full GPU warmup before inference (default: compile on demand)."
                     );
                 }
@@ -90,6 +94,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
             }
             "--warmup" if !prepare => warmup = true,
             "--correct-prior-chirality" if !prepare => correct_prior_chirality = true,
+            "--chirality-penalty" if !prepare => chirality_penalty = true,
             "--use_pocket" => given = true,
             "--use_ligand_center_as_pocket" => center_ligand = true,
             _ => {
@@ -171,6 +176,7 @@ fn dock(mut args: impl Iterator<Item = String>, prepare: bool) -> Result<()> {
     };
     let opts = DockingOptions {
         correct_prior_chirality,
+        chirality_penalty,
         num_conformations: number(
             "--num_conformations",
             cfg.get("num_conformations")
@@ -540,7 +546,7 @@ impl DockingRunner<'_> {
                 batches: completed,
                 timings,
                 loaded_seconds: loaded,
-                scoring: model.scoring_protocol(),
+                scoring: model.scoring_protocol_for(opts),
             })
         };
         let (workers, preprocess_seconds) = std::thread::scope(|scope| -> Result<_> {
