@@ -11,7 +11,7 @@ class ReleaseVersionTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name) / "cosmol_rs"
         self.current, self.original, _ = bump.prepare(bump.ROOT)
         self.write(self.original)
 
@@ -35,11 +35,13 @@ class ReleaseVersionTests(unittest.TestCase):
                 {p["name"]: p["version"] for p in locked if p["name"] in bump.MEMBERS.values()},
                 dict.fromkeys(bump.MEMBERS.values(), version),
             )
-            readme = edited["README.md"]
-            self.assertIn(f'./cosmol -V | grep -Fx "cosmol {version}"', readme)
-            self.assertIn(f"/download/v{version}/SHA256SUMS", readme)
-            for arch in ("x86_64", "aarch64", "$(uname -m)"):
-                self.assertIn(f"/download/v{version}/cosmol-v{version}-linux-{arch}.tar.gz", readme)
+            for name in ("README.md", "../README.md"):
+                readme = edited[name]
+                self.assertIn(f'./cosmol -V | grep -Fx "cosmol {version}"', readme)
+                self.assertIn(f"/download/v{version}/SHA256SUMS", readme)
+                self.assertIn(f"/download/v{version}/cosmol-v{version}-linux-$(uname -m).tar.gz", readme)
+            for arch in ("x86_64", "aarch64"):
+                self.assertIn(f"/download/v{version}/cosmol-v{version}-linux-{arch}.tar.gz", edited["README.md"])
         self.assertEqual(bump.prepare(self.root, self.current)[2], self.original)
 
     def test_dry_run_leaves_files_untouched(self):
@@ -54,7 +56,7 @@ class ReleaseVersionTests(unittest.TestCase):
 
     def test_drift_is_rejected(self):
         _, _, changed = bump.prepare(self.root, "22.33.44")
-        for name in ("cli/Cargo.toml", "model/Cargo.toml", "Cargo.lock", "README.md"):
+        for name in ("cli/Cargo.toml", "model/Cargo.toml", "Cargo.lock", "README.md", "../README.md"):
             self.write({name: changed[name]})
             with self.subTest(file=name), self.assertRaises(ValueError):
                 bump.prepare(self.root)

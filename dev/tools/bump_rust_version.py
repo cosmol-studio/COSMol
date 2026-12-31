@@ -32,7 +32,7 @@ def replace_once(text, pattern, old, new):
 
 
 def prepare(root, target=None):
-    files = ["Cargo.toml", "Cargo.lock", "README.md", *(f"{m}/Cargo.toml" for m in MEMBERS)]
+    files = ["Cargo.toml", "Cargo.lock", "README.md", "../README.md", *(f"{m}/Cargo.toml" for m in MEMBERS)]
     original = {f: (root / f).read_text(encoding="utf-8") for f in files}
     old = tomllib.loads(original["Cargo.toml"])["workspace"]["package"]["version"]
     new = old if target is None else target
@@ -57,18 +57,20 @@ def prepare(root, target=None):
             old, new,
         )
 
-    before, install = original["README.md"].split(BEGIN)
-    install, after = install.split(END)
-    install = replace_once(install, r'^\./cosmol -V \| grep -Fx "cosmol ([^"]+)"$', old, new)
-    assets = ["SHA256SUMS"] + [
-        f"cosmol-v{old}-linux-{arch}.tar.gz" for arch in ("x86_64", "aarch64", "$(uname -m)")
-    ]
-    for asset in assets:
-        link = f"/releases/download/v{old}/{asset}"
-        if install.count(link) != 1:
-            raise ValueError(f"check the {asset} download link in README.md")
-        install = install.replace(link, link.replace(f"v{old}", f"v{new}"))
-    result["README.md"] = before + BEGIN + install + END + after
+    for name in ("README.md", "../README.md"):
+        before, install = original[name].split(BEGIN)
+        install, after = install.split(END)
+        install = replace_once(install, r'^\./cosmol -V \| grep -Fx "cosmol ([^"]+)"$', old, new)
+        arches = ["$(uname -m)"]
+        if name == "README.md":
+            arches.extend(["x86_64", "aarch64"])
+        assets = ["SHA256SUMS"] + [f"cosmol-v{old}-linux-{arch}.tar.gz" for arch in arches]
+        for asset in assets:
+            link = f"/releases/download/v{old}/{asset}"
+            if install.count(link) != 1:
+                raise ValueError(f"check the {asset} download link in {name}")
+            install = install.replace(link, link.replace(f"v{old}", f"v{new}"))
+        result[name] = before + BEGIN + install + END + after
     return new, original, result
 
 
@@ -92,13 +94,14 @@ def main():
     for path, text in updates.items():
         if original[path] == text:
             continue
+        label = "README.md" if path == "../README.md" else f"cosmol_rs/{path}"
         if args.dry_run:
             print("".join(difflib.unified_diff(
-                original[path].splitlines(True), text.splitlines(True), path, path
+                original[path].splitlines(True), text.splitlines(True), label, label
             )), end="")
         else:
             (ROOT / path).write_text(text, encoding="utf-8")
-            print(f"Updated cosmol_rs/{path}")
+            print(f"Updated {label}")
 
 
 if __name__ == "__main__":

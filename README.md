@@ -1,130 +1,164 @@
-# COSMol
+<h1 align="center">
+  <a href="https://platform.cosmol.net/">
+    <img src="https://obj.cosmol.net/cosmol/readme/banner.png" alt="COSMol — molecular docking, conformer generation and virtual screening" width="100%">
+  </a>
+</h1>
 
-> [!TIP]
-> **[Try COSMol online →](https://platform.cosmol.net/)**
->
-> Get started in your browser without installing COSMol locally.
+<p align="center">
+  <strong>Predict where a ligand binds, how it fits and which compounds to prioritize.</strong>
+</p>
 
-COSMol provides protein–ligand docking, ligand conformer generation, and virtual screening with optional unbound conformer support. See the [reproduction guide](reproduce/README.md) for dataset-specific experiments and evaluation.
+<p align="center">
+  <strong><a href="https://platform.cosmol.net/">Try COSMol online ↗</a></strong> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#supplied-pocket-docking">Supplied-pocket docking</a> ·
+  <a href="#blind-docking">Blind docking</a> ·
+  <a href="#virtual-screening">Virtual screening</a> ·
+  <a href="#documentation">Docs</a>
+  <!-- · <a href="#citation">Citation</a> -->
+</p>
 
-## Setup
+Dock a ligand in a known pocket, search the entire protein with blind docking, or screen a compound library against a target. COSMol’s generator and pose ranker have **5.37 million parameters** in total. [Try it online](https://platform.cosmol.net/) or download the [standalone Rust executable](https://github.com/cosmol-studio/COSMol/releases) for Linux.
 
-Use Python 3.11 on Linux with an NVIDIA GPU.
+## Benchmarks
+
+In blind docking, COSMol’s top-ranked pose passed all PoseBusters checks **18–22 percentage points more often** than P2Rank + GNINA, the strongest comparator for joint success across the three benchmarks in the study.
+
+<a href="https://obj.cosmol.net/cosmol/readme/benchmark-docking.png">
+  <picture>
+    <source media="(max-width: 600px)" srcset="https://obj.cosmol.net/cosmol/readme/benchmark-docking-mobile.png">
+    <img src="https://obj.cosmol.net/cosmol/readme/benchmark-docking.png" width="100%" alt="Docking success across three runs. Supplied and blind joint success was 60.15% and 49.95% on PDBbind2020, 79.76% and 56.39% on PoseBusters, and 89.02% and 67.84% on ASTEX Diverse.">
+  </picture>
+</a>
+
+**Supplied pocket** uses the crystal ligand’s heavy-atom centroid. **Blind docking** predicts binding sites from the protein. Blue bars show symmetry-corrected heavy-atom RMSD ≤ 2 Å. Orange bars require all PoseBusters checks, including its own RMSD test. No energy minimization was applied.
+
+<a href="https://obj.cosmol.net/cosmol/readme/benchmark-screening.png">
+  <picture>
+    <source media="(max-width: 600px)" srcset="https://obj.cosmol.net/cosmol/readme/benchmark-screening-mobile.png">
+    <img src="https://obj.cosmol.net/cosmol/readme/benchmark-screening.png" width="100%" alt="Virtual screening. Mean enrichment at 1% was 20.59× on DEKOIS2.0 and 28.30× on DUDE-Z. After warmup, COSMol processed 6,381 ligands per hour in Rust and 1,459 in Python.">
+  </picture>
+</a>
+
+**Enrichment** compares the active fraction in the top 1% with that in the full library. We averaged three runs per target, weighting targets equally. **Throughput** uses a supplied pocket and batches of 10 ligands. The Rust executable screened 100 ligands in 56.42 s after warmup.
+
+See [benchmark protocols](reproduce/README.md) for dataset preparation and evaluation.
+
+## Installation
+
+The Linux packages run without Python, PyTorch or a Rust toolchain. You need an NVIDIA GPU, a compatible driver and the CUDA Toolkit’s `libdevice.10.bc`. See the [Linux requirements](cosmol_rs/README.md#install-on-linux) for system libraries and ARM64 support.
+
+**1. Download the executable.** Run these commands in a fresh directory.
+
+<!-- linux-release:start -->
+```bash
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/cosmol-v0.1.0-rc.6-linux-$(uname -m).tar.gz \
+  -o cosmol.tar.gz &&
+tar -xzf cosmol.tar.gz &&
+cd cosmol &&
+./cosmol -V | grep -Fx "cosmol 0.1.0-rc.6"
+```
+
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/SHA256SUMS).
+<!-- linux-release:end -->
+
+**2. Download and verify the model weights.** Run these commands inside the extracted `cosmol/` directory.
 
 ```bash
-git clone https://github.com/cosmol-studio/COSMol.git
-cd COSMol
-python -m pip install -r requirements.in
-mkdir -p ckpt
-curl -fL "https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz" -o ckpt/checkpoints_v6.2.gz &&
-  printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
+curl -fL https://obj.cosmol.net/cosmol/checkpoints_v6.2.gz \
+  -o ckpt/checkpoints_v6.2.gz
+
+printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d  ckpt/checkpoints_v6.2.gz' | sha256sum -c - &&
   tar -xzf ckpt/checkpoints_v6.2.gz -C ckpt
 ```
 
-Select your GPUs in [config/dock_config.toml](config/dock_config.toml). The default is GPU 0 with 40 poses per ligand.
+The first run can take several minutes while GPU kernels compile. Later runs reuse compatible kernels. The examples below use GPU 0 by default.
 
-Docking uses FP16 by default. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled.
+**Before docking**, remove all water molecules and any ligands bound in the pocket from the receptor file.
 
-## Dock one complex
+## Supplied-pocket docking
 
-Provide a receptor as a PDB (`.pdb`) or mmCIF (`.cif`) file and a ligand as an SDF file, a MOL2 file, or a SMILES string.
-
-```bash
-python scripts/dock.py -c config/dock_config.toml \
-  --complex_name 6fe5 \
-  --protein_path input/6fe5_protein.pdb \
-  --ligand_description input/6fe5_ligand.sdf \
-  --out_dir ./output/single
-```
-
-The model predicts candidate binding sites and generates docking poses. The pose ranker orders the output SDF files under `./output/single/6fe5/`. Filenames contain the rank and score, such as `rank01_0.850.sdf`.
-
-To supply the pocket center directly, add `--use_pocket --pocket_description '[18.167,45.804,42.675]'`. Use three coordinates in angstroms in the receptor's coordinate frame. The example is the approximate center of the 6fe5 ligand.
-
-You can also supply a reference PDB, SDF or MOL2 file with `--use_pocket --pocket_description input/6fe5_ligand.sdf`, or use `--use_ligand_center_as_pocket` for the input ligand's heavy-atom centroid.
-
-## Dock multiple complexes
-
-Use [input/protein_ligand.csv](input/protein_ligand.csv) as an example, with one complex per row.
-
-```csv
-complex_name,protein_path,ligand_description
-6fe5,input/6fe5_protein.pdb,input/6fe5_ligand.sdf
-1sre,input/1sre_clean.pdb,input/1sre_ligand.sdf
-```
-
-Run
+If you know the binding site, supply its center in ångströms in the receptor’s coordinate frame. This example docks the bundled 6FE5 ligand at a specified center.
 
 ```bash
-python scripts/dock.py -c config/dock_config.toml \
-  --protein_ligand_csv input/protein_ligand.csv --out_dir ./output/batch
+./cosmol dock \
+  --protein_path examples/6fe5_protein.pdb \
+  --ligand_description examples/6fe5_ligand.sdf \
+  --use_pocket --pocket_description '[18.167,45.804,42.675]' \
+  --out_dir output/supplied
 ```
 
-Each complex has its own output directory. Tasks are distributed across the GPUs selected in the configuration. Use `--input_dir` to prepend a common directory to relative input paths in the CSV.
+To define the pocket from a reference ligand, replace the coordinates with a PDB, SDF or MOL2 file. COSMol uses its heavy-atom centroid. If the input ligand already has reference coordinates, replace both pocket flags with `--use_ligand_center_as_pocket`.
 
-For supplied pockets, pass `--use_pocket` and add a `pocket_description` column. Each row can contain a reference file path or a quoted coordinate array such as `"[18.167,45.804,42.675]"`. The quotes keep all three coordinates in one CSV field.
+## Blind docking
 
-## Generate ligand conformers
-
-Generate free-ligand conformers from a SMILES string, an SDF file, or a MOL2 file.
+If the binding site is unknown, provide just the receptor and ligand. COSMol predicts candidate pockets across the protein, samples 40 poses across those sites and ranks all poses together.
 
 ```bash
-python scripts/conf_gen.py -c config/Joint/Joint_all.toml \
-  --ligand_description "CCO" --num_confs 40 --device cuda:0 \
-  --out_dir ./output/conformers
+./cosmol dock \
+  --protein_path examples/6fe5_protein.pdb \
+  --ligand_description examples/6fe5_ligand.sdf \
+  --out_dir output/blind
 ```
 
-For multiple ligands, use [input/ligands.csv](input/ligands.csv), with one molecule per row.
+Both modes write ranked SDF files and `scores.csv` under `<out_dir>/complex_0/`. Open the file starting with `rank01_` to inspect the top pose. Settings and timings are in `<out_dir>/run.json`.
 
-```csv
-ligand_name,ligand_description
-ethanol,CCO
-lactic_acid,C[C@H](O)C(=O)O
-6fe5,input/6fe5_ligand.sdf
-```
+<details>
+<summary>Batch docking in either mode</summary>
+
+Use one row per complex in `examples/batch_example.csv`. The command below runs blind docking. Add `--use_pocket` to dock at the sites in the `pocket_description` column. For two GPUs, add `--gpus 0,1 --batch_size 4`.
 
 ```bash
-python scripts/conf_gen.py -c config/Joint/Joint_all.toml \
-  --ligand_csv input/ligands.csv --num_confs 40 --batch_size 32 --device cuda:0 \
-  --out_dir ./output/conformers_batch
+./cosmol dock --protein_ligand_csv examples/batch_example.csv \
+  --out_dir output/batch
 ```
 
-Relative ligand file paths are resolved from the working directory. Conformers are saved as `0.sdf`, `1.sdf`, and so on, with explicit hydrogens retained. Single-ligand output goes directly under `<out_dir>/`; CSV input creates one `<out_dir>/<ligand_name>/` directory per ligand. `--num_confs` sets the number of conformers per ligand. `--batch_size` controls the number of ligands processed together, and `--flow_temperature` sets the flow update scale. The GPU defaults to the first GPU selected in the model configuration when `--device` is omitted.
+</details>
 
 ## Virtual screening
 
-Screen a ligand library against a receptor using a reference ligand to define the docking center. Prepare one directory per target using either supported layout.
+Screen a SMILES library against a receptor. Create one folder per target using the DEKOIS2 file layout. Put each compound on a separate line in `active_decoys.smi` as `SMILES compound_id`. You can use your own identifiers for screening.
 
 ```text
-datasets/
-├── DEKOIS2/
-│   └── <target>/
-│       ├── active_decoys.smi
-│       └── protein/
-│           ├── <target>_protein.pdb
-│           └── <target>_ligand.mol2
-└── DUDE-Z/
-    └── <target>/
-        ├── rec.crg.pdb
-        ├── xtal-lig.pdb
-        ├── ligands.smi
-        └── decoys.smi
+library/
+└── kinase/
+    ├── active_decoys.smi
+    └── protein/
+        ├── kinase_protein.pdb
+        └── kinase_ligand.mol2
 ```
 
-SMILES files contain one molecule per line as `SMILES ligand_id`. For DEKOIS2, combine actives and decoys in `active_decoys.smi`, using IDs beginning with `BDB` for actives and `ZINC` for decoys. For DUDE-Z, place actives in `ligands.smi` and decoys in `decoys.smi`. These labels are required by the evaluator.
-
-Keep the reference ligand coordinates in the receptor's coordinate frame. Its heavy-atom centroid defines the docking center.
-
-Run screening, then calculate the final scores. The Ranker averages the 15 highest pose scores (or all scores if fewer than 15 poses are available). Torsional support uses the five highest-ranked poses, a 3 Å clustering threshold, a 5° torsion bandwidth and a correction exponent of 0.11.
+The reference ligand defines the pocket and must be in the receptor’s coordinate frame.
 
 ```bash
-python scripts/virtual_screening.py -c config/dock_config.toml \
-  --data-root ./datasets/DEKOIS2 --out_dir ./vs_results --unbound-support
-
-python scripts/evaluate_virtual_screening.py --vs-dir ./vs_results \
-  --unbound-support
+./cosmol screen -c config/dock_config.toml \
+  --data-root library --input-format dekois \
+  --out_dir output/screening
 ```
 
-`--unbound-support` enables free-conformer support scoring. Omit this option from both commands to use pose-ranker scores alone. For DUDE-Z input, use `--input-format dudez --data-root ./datasets/DUDE-Z` in the screening command. Add `--target <name>` to select one target, and use `--ligand_batch_size` to control the number of ligands processed together.
+Open `output/screening/kinase/scores.csv` for ranked compounds and individual pose scores. By default, COSMol averages the 15 best scores per compound. Add `--unbound-support` to save free conformers for optional [torsional rescoring of labeled libraries](docs/python.md#virtual-screening). See the [screening guide](cosmol_rs/README.md#virtual-screening) for DUDE-Z inputs and multi-GPU options.
 
-Raw pose scores are saved to `<out_dir>/<target>/scores.csv`. The evaluator writes `<out_dir>/evaluation/<target>/evaluated_scores.csv` in descending order of `Ranker + Q_T` with torsional support, or `Ranker` alone without it.
+## Conformer generation
+
+Generate free conformers from a SMILES string, SDF or MOL2 file. The command writes numbered SDF files to the output directory.
+
+```bash
+./cosmol conformer --ligand_description 'N[C@@H](C)C(=O)O' \
+  --num_conformations 40 --out_dir output/conformers
+```
+
+For a library, replace `--ligand_description` and its value with `--ligand_csv ligands.csv`. Use a `ligand_description` column and an optional `ligand_name` column. Use `--flow_temperature` to adjust the coordinate update scale (default 1.0).
+
+## Documentation
+
+| Guide | Contents |
+|:--|:--|
+| [Rust CLI](cosmol_rs/README.md) | Configuration, GPU warmup, diagnostics and building from source |
+| [Python inference](docs/python.md) | Python installation, inference scripts and screening evaluation |
+| [Reproducing experiments](reproduce/README.md) | Benchmark datasets, manifests and evaluation protocols |
+| [Training](data/README.md) | Data preparation, caches and training commands |
+
+<!--
+## Citation
+-->

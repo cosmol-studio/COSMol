@@ -1,8 +1,8 @@
 # Reproduce COSMol experiments
 
-This guide describes COSMol docking and virtual-screening experiments on the supplied benchmark manifests. For environment setup, model weights, and general inference, see the [usage guide](../README.md).
+The [COSMol benchmarks](../README.md#benchmarks) report Rust inference results. The commands below use the Python implementation and the supplied benchmark manifests. Follow the [Python setup guide](../docs/python.md#setup) to install dependencies and download the weights.
 
-Run all commands from the repository root. Configure the model checkpoint paths and GPUs in the configurations linked from the usage guide. The commands below use 40 docking poses, 50 updates and FP16 docking. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled.
+Run all commands from the repository root. Select GPUs in [config/dock_config.toml](../config/dock_config.toml). The docking commands use 40 poses, 50 updates and FP16 docking. Pocket center prediction, pocket scoring and pose ranking use FP32 with TF32 disabled.
 
 ## Docking datasets
 
