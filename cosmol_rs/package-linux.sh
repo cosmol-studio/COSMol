@@ -27,7 +27,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 pkg="$tmp/cosmol"
 mkdir -p "$pkg"/{ckpt,config/Joint,examples} "$dist"
 install -m755 "$binary" "$pkg/cosmol"
-install -m644 "$src/README.md" "$pkg/"
+install -m644 "$src/README.md" "$src/../LICENSE" "$pkg/"
 install -m644 "$src/config/dock_config.toml" "$pkg/config/"
 for config in Joint/Joint_all.toml pose_ranker_v6.toml; do
   sed 's@^checkpoint = "\.\./ckpt/@checkpoint = "ckpt/@' \
@@ -52,6 +52,7 @@ mkdir "$tmp/test"
   tar -xzf "$tmp/$name"
   cd cosmol
   test -x ./cosmol
+  cmp "$src/../LICENSE" LICENSE
   test -d ckpt
   test -z "$(ls -A ckpt)"
   sha256sum -c SHA256SUMS

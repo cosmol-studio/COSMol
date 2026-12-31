@@ -3,6 +3,7 @@ name = "cosmol-dock-utils"
 description = "CPU molecular preparation, transport types and result export for COSMol"
 readme = "README.md"
 version.workspace = true
+license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 include = ["Cargo.toml", "README.md", "src/**/*.rs", "tests/**/*.rs"]

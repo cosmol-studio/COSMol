@@ -53,14 +53,14 @@ The Linux packages run without Python, PyTorch or a Rust toolchain. You need an 
 
 <!-- linux-release:start -->
 ```bash
-curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/cosmol-v0.1.0-rc.6-linux-$(uname -m).tar.gz \
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/cosmol-v0.1.0-rc.7-linux-$(uname -m).tar.gz \
   -o cosmol.tar.gz &&
 tar -xzf cosmol.tar.gz &&
 cd cosmol &&
-./cosmol -V | grep -Fx "cosmol 0.1.0-rc.6"
+./cosmol -V | grep -Fx "cosmol 0.1.0-rc.7"
 ```
 
-The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/SHA256SUMS).
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/SHA256SUMS).
 <!-- linux-release:end -->
 
 **2. Download and verify the model weights.** Run these commands inside the extracted `cosmol/` directory.
@@ -73,7 +73,7 @@ printf '%s\n' '9939c703ea76a4e315b9946c04f5d229c65ec5152b84e445d8f9d249c70a550d 
   tar -xzf ckpt/checkpoints_v6.2.gz -C ckpt
 ```
 
-The first run can take several minutes while GPU kernels compile. Later runs reuse compatible kernels. The examples below use GPU 0 by default.
+The first run can take several minutes while GPU kernels compile. COSMol caches them in `cache/<version>/` next to the executable.
 
 **Before docking**, remove all water molecules and any ligands bound in the pocket from the receptor file.
 
@@ -158,6 +158,10 @@ For a library, replace `--ligand_description` and its value with `--ligand_csv l
 | [Python inference](docs/python.md) | Python installation, inference scripts and screening evaluation |
 | [Reproducing experiments](reproduce/README.md) | Benchmark datasets, manifests and evaluation protocols |
 | [Training](data/README.md) | Data preparation, caches and training commands |
+
+## License
+
+COSMol source code is available under the [MIT License](LICENSE). Third-party components retain their respective licenses.
 
 <!--
 ## Citation

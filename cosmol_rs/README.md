@@ -9,8 +9,8 @@ Choose a package using `uname -m`. Both builds target glibc 2.35 or newer and re
 <!-- linux-release:start -->
 | Architecture | Download | Validation |
 |---|---|---|
-| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/cosmol-v0.1.0-rc.6-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
-| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/cosmol-v0.1.0-rc.6-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
+| x86_64 | [Linux x86-64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/cosmol-v0.1.0-rc.7-linux-x86_64.tar.gz) | GPU inference tested on NVIDIA A100 and RTX 4090 |
+| aarch64 | [Linux ARM64](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/cosmol-v0.1.0-rc.7-linux-aarch64.tar.gz) | Experimental. CPU preprocessing tested under emulation. GPU inference on ARM64 hardware remains unverified. |
 
 Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nvvm/libdevice/libdevice.10.bc`. If COSMol cannot locate the toolkit, set `CUDA_PATH` to its installation directory.
 
@@ -19,14 +19,14 @@ Inference requires an NVIDIA GPU, a compatible driver and the CUDA Toolkit's `nv
 Run these commands in a fresh directory. `uname -m` selects the package for your CPU.
 
 ```bash
-curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/cosmol-v0.1.0-rc.6-linux-$(uname -m).tar.gz \
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/cosmol-v0.1.0-rc.7-linux-$(uname -m).tar.gz \
   -o cosmol.tar.gz &&
 tar -xzf cosmol.tar.gz &&
 cd cosmol &&
-./cosmol -V | grep -Fx "cosmol 0.1.0-rc.6"
+./cosmol -V | grep -Fx "cosmol 0.1.0-rc.7"
 ```
 
-The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.6/SHA256SUMS).
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/SHA256SUMS).
 <!-- linux-release:end -->
 
 ### Download the model weights
@@ -143,6 +143,10 @@ Each target's `scores.csv` contains individual pose scores and the mean of the b
 Add `--unbound-support` to generate and save free conformers in NPZ archives. Screening defaults to 20 free conformers per ligand and a temperature of 2.0. Rerunning the same command resumes compatible batches. Use a fresh output directory after changing the inputs, weights or scoring settings.
 
 ## Optional GPU warmup and timing
+
+Each release stores GPU kernels, tuning results and warmup records in `cache/<version>/` next to the executable. Running COSMol from another working directory reuses the same cache. If the installation directory is read-only, COSMol prints the fallback location in your user cache.
+
+To rebuild the cache, stop all COSMol processes using it and delete the folder for that version. The next run recreates it automatically. You can remove unused versions the same way.
 
 Add `--warmup` to `dock`, `screen` or `conformer` to run the full synthetic warmup before processing your inputs. This can take several minutes. COSMol skips the warmup when a compatible warmup cache is available.
 

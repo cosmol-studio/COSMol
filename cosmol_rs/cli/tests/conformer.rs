@@ -160,6 +160,17 @@ fn real_generation_uses_joint_only_and_preserves_explicit_h_output() -> Result<(
         .output()?;
     ensure!(!String::from_utf8_lossy(&default.stderr).contains("Preparing GPU kernels"));
     successful(default)?;
+    let cache = Path::new(env!("CARGO_BIN_EXE_cosmol_rs"))
+        .parent()
+        .unwrap()
+        .join("cache")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join(format!("joint-only-{}.db", std::process::id()));
+    ensure!(
+        cache.is_file(),
+        "missing release cache at {}",
+        cache.display()
+    );
     let first = invoke(&single)
         .arg("--warmup")
         .args(["--ligand_description", "N[C@@H](C)C(=O)O"])
