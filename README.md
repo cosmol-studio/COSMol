@@ -53,14 +53,14 @@ The Linux packages run without Python, PyTorch or a Rust toolchain. You need an 
 
 <!-- linux-release:start -->
 ```bash
-curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/cosmol-v0.1.0-rc.7-linux-$(uname -m).tar.gz \
+curl -fL https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.8/cosmol-v0.1.0-rc.8-linux-$(uname -m).tar.gz \
   -o cosmol.tar.gz &&
 tar -xzf cosmol.tar.gz &&
 cd cosmol &&
-./cosmol -V | grep -Fx "cosmol 0.1.0-rc.7"
+./cosmol -V | grep -Fx "cosmol 0.1.0-rc.8"
 ```
 
-The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.7/SHA256SUMS).
+The last command prints the expected version on success. To verify the archive before extraction, compare `sha256sum cosmol.tar.gz` with the entry for your architecture in [SHA256SUMS](https://github.com/cosmol-studio/COSMol/releases/download/v0.1.0-rc.8/SHA256SUMS).
 <!-- linux-release:end -->
 
 **2. Download and verify the model weights.** Run these commands inside the extracted `cosmol/` directory.

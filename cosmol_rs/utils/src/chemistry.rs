@@ -488,8 +488,15 @@ fn normalize_pdb(raw: &str) -> String {
     text
 }
 
-/// Prepare a receptor from PDB or mmCIF text.
-pub fn protein_from_text(raw: &str, is_cif: bool) -> Result<Protein> {
+/// A receptor before featurization. The molecule retains residue annotations
+/// and non-protein components. The amino-acid projection supplies backbone nodes.
+pub struct ParsedReceptor {
+    pub molecule: Molecule,
+    pub backbone: BioProtein,
+}
+
+/// Parse once for both structural inspection and receptor graph construction.
+pub fn parse_receptor(raw: &str, is_cif: bool) -> Result<ParsedReceptor> {
     let (structure, bio) = if is_cif {
         // mmCIF columns are named fields and may appear in any order.
         let structure = BioStructure::from_mmcif(raw)?
@@ -515,37 +522,52 @@ pub fn protein_from_text(raw: &str, is_cif: bool) -> Result<Protein> {
         proximity_bonding: true,
         ..Default::default()
     })?;
-    let mut bp = Vec::new();
-    let mut ba = Vec::new();
-    let mut br = Vec::new();
-    for residue in bio.residues() {
-        let Some(id) = "ACDEFGHIKLMNPQRSTVWYXBZUO"
-            .chars()
-            .position(|c| c == residue.one_letter_code())
-        else {
-            continue;
-        };
-        if !residue.is_standard() {
-            continue;
-        }
-        for atom in residue.atoms() {
-            let kind = match atom.name().as_str().trim() {
-                "CA" => 3,
-                "CB" => 4,
-                _ => continue,
-            };
-            bp.push(atom.position().map(|v| v as f32));
-            ba.push(kind);
-            br.push(id as i32);
-        }
-    }
-    ensure!(!bp.is_empty(), "protein contains no CA/CB backbone atoms");
-    Ok(Protein {
-        graph: heavy_graph(&molecule, false)?,
-        backbone_positions: bp,
-        backbone_atom_types: ba,
-        backbone_residue_types: br,
+    Ok(ParsedReceptor {
+        molecule,
+        backbone: bio,
     })
+}
+
+impl ParsedReceptor {
+    /// Build the heavy-atom graph and backbone features from this receptor.
+    pub fn to_protein(&self) -> Result<Protein> {
+        let mut bp = Vec::new();
+        let mut ba = Vec::new();
+        let mut br = Vec::new();
+        for residue in self.backbone.residues() {
+            let Some(id) = "ACDEFGHIKLMNPQRSTVWYXBZUO"
+                .chars()
+                .position(|c| c == residue.one_letter_code())
+            else {
+                continue;
+            };
+            if !residue.is_standard() {
+                continue;
+            }
+            for atom in residue.atoms() {
+                let kind = match atom.name().as_str().trim() {
+                    "CA" => 3,
+                    "CB" => 4,
+                    _ => continue,
+                };
+                bp.push(atom.position().map(|v| v as f32));
+                ba.push(kind);
+                br.push(id as i32);
+            }
+        }
+        ensure!(!bp.is_empty(), "protein contains no CA/CB backbone atoms");
+        Ok(Protein {
+            graph: heavy_graph(&self.molecule, false)?,
+            backbone_positions: bp,
+            backbone_atom_types: ba,
+            backbone_residue_types: br,
+        })
+    }
+}
+
+/// Prepare a receptor from PDB or mmCIF text.
+pub fn protein_from_text(raw: &str, is_cif: bool) -> Result<Protein> {
+    parse_receptor(raw, is_cif)?.to_protein()
 }
 
 pub fn prepare(name: String, pdb: &Path, sdf: &Path) -> Result<PreparedDocking> {
